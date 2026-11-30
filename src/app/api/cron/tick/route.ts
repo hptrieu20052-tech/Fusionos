@@ -16,6 +16,7 @@ import { syncOnosWem } from "@/lib/onos-wem-sync";
 import { syncSupportMail } from "@/lib/support-mail";
 import { runMetaRuleEngine } from "@/lib/meta-rules";
 import { processPagePostQueue } from "@/lib/page-post"; // v614 · đăng bài IG hẹn giờ
+import { ensureDailyBrief } from "@/lib/daily-brief"; // v696 · bản tin trending/sự kiện cho seller
 
 export const dynamic = "force-dynamic";
 export const maxDuration = 60;
@@ -288,6 +289,15 @@ async function tick(req: NextRequest) {
     } catch (e) { shLabelBackfill = { error: String((e as Error)?.message ?? e).slice(0, 160) }; }
   }
 
+  // ---- 1b6. Daily Seller Brief (v696) ----
+  // 1 lần/ngày: hôm nay có file R2 rồi thì chỉ tốn 1 GET (rẻ). Chưa có → gọi AI (~20-40s) nên CHỈ
+  // chạy khi tick còn tươi (<15s đã trôi) — tick sinh brief chịu thiệt các job xoay vòng 1 lượt,
+  // tick sau bù lại. Lỗi (chưa cấu hình OPENROUTER_API_KEY…) → ghi summary, không chặn job khác.
+  let dailyBrief: unknown = { skipped: "time budget" };
+  if (Date.now() - started < 15000) {
+    dailyBrief = await ensureDailyBrief();
+  }
+
   // ---- 2/2b/3. Ba poll backup: Printway · Printify · ONOS+WEM ----
   // BUG CŨ: chạy CỐ ĐỊNH theo thứ tự printway → printify → onosWem. Hết 50s ở giữa chừng thì
   // onosWem BỊ BỎ mà summary vẫn để `null` — nhìn log không phân biệt được "không có gì để làm"
@@ -319,7 +329,7 @@ async function tick(req: NextRequest) {
   }
   const { printway, printify, onosWem, supportMail, metaRules, pagePosts } = results;
 
-  const summary = { ok: true, ms: Date.now() - started, etsy, tiktok, shopbase, woocommerce, ttLabelSweep, ttTrackSweep, shTrackSweep, wooTrackSweep, shLabelBackfill, printway, printify, onosWem, supportMail, metaRules, pagePosts };
+  const summary = { ok: true, ms: Date.now() - started, etsy, tiktok, shopbase, woocommerce, ttLabelSweep, ttTrackSweep, shTrackSweep, wooTrackSweep, shLabelBackfill, printway, printify, onosWem, supportMail, metaRules, pagePosts, dailyBrief };
   console.log("[cron/tick]", JSON.stringify({ ms: summary.ms, stores: etsy.length }));
   return NextResponse.json(summary);
 }

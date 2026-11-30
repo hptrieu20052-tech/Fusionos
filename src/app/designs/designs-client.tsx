@@ -10,6 +10,15 @@ import { DESIGN_KINDS, EMB_KINDS, isEmbFile } from "@/lib/design-kinds";
 // Đuôi file máy thêu cho hộp thoại chọn file (trình duyệt lọc theo đuôi, không theo MIME —
 // file .dst thường không có content-type nên accept="image/*" là không chọn được).
 const EMB_ACCEPT = ".dst,.emb,.pes,.exp,.jef,.vp3,.xxx";
+// v695 · File VECTOR/in ấn (.eps/.ai/.pdf/.svg/.tif) — designer vẫn giao EPS cho DTF/thêu. Browser KHÔNG có
+// MIME cho .eps (file.type = "") nên 2 chỗ phải sửa: (1) accept phải liệt kê ĐUÔI thì hộp chọn file mới cho
+// chọn; (2) PUT lên R2 phải tự set Content-Type ĐÚNG như lúc ký presigned URL — file.type rỗng thì browser
+// không gửi header này → chữ ký lệch → R2 403 → "up lên không được".
+const VEC_ACCEPT = ".eps,.ai,.pdf,.svg,.tif,.tiff";
+const DESIGN_ACCEPT = `image/*,${EMB_ACCEPT},${VEC_ACCEPT}`;
+const VEC_RX = /\.(eps|ai|pdf|svg|tiff?)(\?|#|$)/i;
+const EXT_MIME: Record<string, string> = { eps: "application/postscript", ai: "application/postscript", pdf: "application/pdf", svg: "image/svg+xml", tif: "image/tiff", tiff: "image/tiff" };
+const mimeOf = (f: File) => f.type || EXT_MIME[(f.name.split(".").pop() || "").toLowerCase()] || "application/octet-stream";
 
 const KIND_KEY: Record<string, string> = { design_front: "d.kindFront", design_back: "d.kindBack", mockup: "d.kindMockup", video: "d.kindVideo" };
 const pad2 = (n: number) => String(n).padStart(2, "0");
@@ -119,14 +128,15 @@ export default function DesignsClient({ canEdit, role }: { canEdit: boolean; rol
 
   // Flow upload 5 bước có sẵn
   async function doUpload(designId: string, file: File, kind: string) {
+    const ct = mimeOf(file); // v695 · .eps/.dst có file.type rỗng → suy từ đuôi, và PHẢI gửi đúng header này khi PUT
     const tk = await fetch("/api/designs/upload-url", {
       method: "POST", headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ designId, filename: file.name, contentType: file.type || "application/octet-stream", kind }),
+      body: JSON.stringify({ designId, filename: file.name, contentType: ct, kind }),
     }).then((r) => r.json());
     if (!tk.ok) throw new Error(tk.error ?? "upload-url error");
     let putRes: Response;
     try {
-      putRes = await fetch(tk.url, { method: tk.method ?? "PUT", headers: tk.headers ?? {}, body: file });
+      putRes = await fetch(tk.url, { method: tk.method ?? "PUT", headers: { "Content-Type": ct, ...(tk.headers ?? {}) }, body: file });
     } catch {
       // fetch ném lỗi network = gần như chắc chắn CORS của bucket R2 chưa cho PUT từ domain này
       throw new Error("PUT → R2 blocked (CORS). Cloudflare R2 → bucket → Settings → CORS Policy → AllowedMethods PUT.");
@@ -328,7 +338,7 @@ function DetailModal({ detail, canEdit, close, reload, reopen, flash, doUpload }
   const pickAndUpload = (kind: string) => {
     pendingKind.current = kind; pendingReplace.current = null;
     // 3 ô dàn ngang cùng hiện → set accept theo đúng kind ngay lúc bấm (không còn phụ thuộc tab đang mở).
-    if (fileRef.current) fileRef.current.accept = kind === "video" ? "video/*" : `image/*,${EMB_ACCEPT}`;
+    if (fileRef.current) fileRef.current.accept = kind === "video" ? "video/*" : DESIGN_ACCEPT;
     fileRef.current?.click();
   };
   // Thay file cho mặt đã có design (upload file mới cùng loại → xoá file cũ)
@@ -394,8 +404,8 @@ function DetailModal({ detail, canEdit, close, reload, reopen, flash, doUpload }
     const unmatchedNames: string[] = [];
     let dup = 0;
     for (const file of files) {
-      // File máy thêu không có MIME image/* → cho qua theo ĐUÔI FILE.
-      if (!file.type.startsWith("image/") && !isEmbFile(file.name)) { unmatchedNames.push(file.name); continue; }
+      // File máy thêu / vector (.eps/.ai/.pdf…) không có MIME image/* → cho qua theo ĐUÔI FILE.
+      if (!file.type.startsWith("image/") && !isEmbFile(file.name) && !VEC_RX.test(file.name)) { unmatchedNames.push(file.name); continue; }
       const kind = kindFromFilename(file.name);
       if (!kind) { unmatchedNames.push(file.name); continue; }
       if (existing.has(kind) || queued.has(kind)) { dup++; continue; } // mặt đã có → bỏ qua, không đè
@@ -594,10 +604,10 @@ function DetailModal({ detail, canEdit, close, reload, reopen, flash, doUpload }
               })}
             </div>
             <input ref={fileRef} type="file"
-              accept={tab === "video" ? "video/*" : `image/*,${EMB_ACCEPT}`}
+              accept={tab === "video" ? "video/*" : DESIGN_ACCEPT}
               onChange={(e) => { const file = e.target.files?.[0]; if (file) onPicked(file); }}
               style={{ display: "none" }} />
-            <input ref={folderRef} type="file" multiple accept={`image/*,${EMB_ACCEPT}`}
+            <input ref={folderRef} type="file" multiple accept={DESIGN_ACCEPT}
               onChange={(e) => onFolderPicked(e.target.files)}
               style={{ display: "none" }} />
           </div>

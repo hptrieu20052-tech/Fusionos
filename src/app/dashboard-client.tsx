@@ -17,6 +17,17 @@ const CH_COLOR: Record<string, string> = { tiktok: "#14213D", etsy: "#C77B3B", s
 type Kpi = { orders: number; revenue: number; prevOrders: number | null; prevRevenue: number | null; items: number; prevLabel: string; pendingNew: number; issues: number; designs: number; profit: number; profitRevenue: number; profitFee: number; profitFeeEst?: number; profitCost: number;
   pipeline: { order: { c: number; q: number; prev: number | null }; in_production: Pipe; in_transit: Pipe; delivered: Pipe } };
 
+// v696 · Daily Brief — bản tin sự kiện + trending POD cho MỌI role (seller là chính).
+type BriefEvent = { name: string; date: string; daysLeft: number; tier: string; phase: "radar" | "design" | "ads" | "lastcall"; angle: string };
+type BriefTrend = { title: string; what: string; products: string[]; ideas: string[]; keywords: string[] };
+type Brief = { date: string; trends: BriefTrend[]; eventIdeas: { event: string; ideas: string[] }[] } | null;
+const PHASE_UI: Record<BriefEvent["phase"], { label: string; color: string }> = {
+  radar: { label: "On radar", color: "#8A91A0" },
+  design: { label: "Design & list now", color: "#3E7BD6" },
+  ads: { label: "Push ads now", color: "#E0913C" },
+  lastcall: { label: "Last call", color: "#DB6B5E" },
+};
+
 export default function DashboardClient({ canDesigns, canOrders, canVideos, isAdmin }: { canDesigns: boolean; canOrders: boolean; canVideos?: boolean; isAdmin: boolean }) {
   const { t: tr } = useLang();
   const [dr, setDr] = useState<RangeValue>({ range: "30d" });
@@ -45,6 +56,21 @@ export default function DashboardClient({ canDesigns, canOrders, canVideos, isAd
     if (f) p.set("from", f); if (t) p.set("to", t);
     fetch(`/api/dashboard/channels?${p}`).then((r) => r.json()).then((j) => { if (j.ok) setChans(j.channels); }).catch(() => { /* khối phụ — lỗi thì ẩn */ });
   }, [range, f, t, ready, isAdmin]);
+
+  // v696 · Daily Brief — fetch 1 lần, không ăn theo range. Mọi role xem được.
+  const [brief, setBrief] = useState<{ events: BriefEvent[]; brief: Brief } | null>(null);
+  const [briefBusy, setBriefBusy] = useState(false);
+  useEffect(() => {
+    fetch("/api/dashboard/brief").then((r) => r.json()).then((j) => { if (j.ok) setBrief({ events: j.events ?? [], brief: j.brief ?? null }); }).catch(() => { /* khối phụ */ });
+  }, []);
+  const regenBrief = async () => {
+    setBriefBusy(true);
+    try {
+      const j = await fetch("/api/dashboard/brief", { method: "POST" }).then((r) => r.json());
+      if (j.ok) setBrief({ events: j.events ?? [], brief: j.brief ?? null });
+      else alert(j.error ?? "regenerate failed");
+    } finally { setBriefBusy(false); }
+  };
 
   const delta = (cur: number, prev: number | null, label = tr("db.prevPeriod")) => {
     if (prev === null) return <div className="d" style={{ color: "var(--faint)" }}>{tr("db.noPrevData").replace("{label}", String(label))}</div>;
@@ -164,6 +190,64 @@ export default function DashboardClient({ canDesigns, canOrders, canVideos, isAd
         </div>
       )}
       </>}
+
+      {/* v696 · DAILY BRIEF — sự kiện quà tặng sắp tới + trend POD kèm Ý TƯỞNG THIẾT KẾ cụ thể.
+          Hiện cho MỌI role (seller là đối tượng chính). Events tính trong code (luôn đúng);
+          trends do AI sinh 1 lần/ngày qua cron — chưa có thì chỉ hiện events. */}
+      {brief && (brief.events.length > 0 || brief.brief) && (
+        <div className="panel" style={{ padding: 16, marginBottom: 14 }}>
+          <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", marginBottom: 10 }}>
+            <div style={{ fontWeight: 800, fontSize: 14.5 }}>Daily Brief <span style={{ color: "var(--muted)", fontWeight: 500, fontSize: 12 }}>· gift events & POD trends{brief.brief ? ` · ${brief.brief.date}` : ""}</span></div>
+            {isAdmin && <button className="btn" style={{ fontSize: 12, padding: "4px 10px" }} disabled={briefBusy} onClick={regenBrief}>{briefBusy ? "Generating…" : "↻ Refresh trends"}</button>}
+          </div>
+
+          {/* Sự kiện sắp tới — countdown + phase hành động */}
+          {brief.events.length > 0 && (
+            <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(250px, 1fr))", gap: 10, marginBottom: brief.brief ? 14 : 0 }}>
+              {brief.events.map((e) => {
+                const ph = PHASE_UI[e.phase] ?? PHASE_UI.radar;
+                const ideas = brief.brief?.eventIdeas?.find((x) => x.event.toLowerCase() === e.name.toLowerCase())?.ideas ?? [];
+                return (
+                  <div key={e.name} style={{ border: "1px solid var(--line)", borderRadius: 12, padding: "11px 13px", background: "#fff", borderTop: `3px solid ${ph.color}` }}>
+                    <div style={{ display: "flex", justifyContent: "space-between", alignItems: "baseline", gap: 8 }}>
+                      <div style={{ fontWeight: 800, fontSize: 13 }}>{e.name}</div>
+                      <div style={{ fontSize: 11.5, color: "var(--muted)", whiteSpace: "nowrap" }}>{e.date.slice(5)} · <b style={{ color: e.daysLeft <= 10 ? "var(--red)" : "var(--ink)" }}>{e.daysLeft}d</b></div>
+                    </div>
+                    <div style={{ display: "inline-block", fontSize: 10.5, fontWeight: 700, color: "#fff", background: ph.color, borderRadius: 999, padding: "1.5px 8px", margin: "5px 0 6px" }}>{ph.label}</div>
+                    <div style={{ fontSize: 11.5, color: "var(--muted)", lineHeight: 1.45 }}>{e.angle}</div>
+                    {ideas.length > 0 && (
+                      <div style={{ marginTop: 6, borderTop: "1px dashed var(--line)", paddingTop: 6 }}>
+                        {ideas.slice(0, 3).map((i, k) => <div key={k} style={{ fontSize: 11.5, lineHeight: 1.45, padding: "1.5px 0" }}>💡 {i}</div>)}
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+          )}
+
+          {/* Trending — AI sinh hàng ngày, mỗi trend kèm ý tưởng thiết kế bám danh mục sản phẩm */}
+          {brief.brief ? (
+            <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(320px, 1fr))", gap: 10 }}>
+              {brief.brief.trends.map((tt, i) => (
+                <div key={i} style={{ border: "1px solid var(--line)", borderRadius: 12, padding: "12px 14px", background: "#fff" }}>
+                  <div style={{ fontWeight: 800, fontSize: 13, marginBottom: 4 }}>🔥 {tt.title}</div>
+                  <div style={{ fontSize: 12, color: "var(--muted)", lineHeight: 1.5, marginBottom: 6 }}>{tt.what}</div>
+                  {tt.products.length > 0 && (
+                    <div style={{ display: "flex", flexWrap: "wrap", gap: 4, marginBottom: 6 }}>
+                      {tt.products.map((p, k) => <span key={k} style={{ fontSize: 10.5, fontWeight: 600, border: "1px solid var(--line)", borderRadius: 999, padding: "1px 8px", color: "var(--muted)" }}>{p}</span>)}
+                    </div>
+                  )}
+                  {tt.ideas.map((idea, k) => <div key={k} style={{ fontSize: 12, lineHeight: 1.5, padding: "2px 0" }}>💡 {idea}</div>)}
+                  {tt.keywords.length > 0 && <div style={{ fontSize: 11, color: "var(--faint)", marginTop: 6 }}>🔎 {tt.keywords.join(" · ")}</div>}
+                </div>
+              ))}
+            </div>
+          ) : (
+            <div style={{ fontSize: 12.5, color: "var(--muted)" }}>Today&apos;s trend brief hasn&apos;t been generated yet — it runs automatically each day{isAdmin ? ", or click “↻ Refresh trends”." : "."}</div>
+          )}
+        </div>
+      )}
 
       {/* Thứ tự: Team → Seller → Designer → Content, cùng ăn theo range */}
       {ready && (

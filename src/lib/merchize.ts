@@ -8,6 +8,14 @@
 
 const clean = (base: string) => base.replace(/\/+$/, "");
 
+// v697 · Merchize phát token thế hệ mới (JWT) — tài khoản mới/đổi token xong x-api-key kiểu cũ bị 403
+// "Authentication failed". Gửi CẢ HAI header (x-api-key + Bearer): server đời nào cũng nhận đúng
+// header nó cần, header thừa bị bỏ qua — vô hại. Key cũng được làm sạch phòng dán dính "Bearer "/quote.
+const mzHeaders = (apiKey: string): Record<string, string> => {
+  const k = apiKey.trim().replace(/^bearer\s+/i, "").replace(/^["']|["']$/g, "");
+  return { "x-api-key": k, Authorization: `Bearer ${k}`, "Content-Type": "application/json" };
+};
+
 /** Push (confirm) đơn Merchize đi sản xuất. POST /order/external/orders/push (x-api-key). */
 export async function pushMerchizeOrder(
   baseUrl: string, apiKey: string,
@@ -16,7 +24,7 @@ export async function pushMerchizeOrder(
   const url = `${clean(baseUrl)}/order/external/orders/push`;
   const res = await fetch(url, {
     method: "POST",
-    headers: { "x-api-key": apiKey, "Content-Type": "application/json" },
+    headers: mzHeaders(apiKey),
     body: JSON.stringify({ order }),
   });
   const text = await res.text();
@@ -33,7 +41,7 @@ export async function getMerchizeTracking(
     ? `code=${encodeURIComponent(params.code)}`
     : `external_number=${encodeURIComponent(params.externalNumber ?? "")}&identifier=${encodeURIComponent(params.identifier ?? "")}`;
   const url = `${clean(baseUrl)}/order/external/orders/tracking?${qs}`;
-  const res = await fetch(url, { headers: { "x-api-key": apiKey, "Content-Type": "application/json" } });
+  const res = await fetch(url, { headers: mzHeaders(apiKey) });
   const text = await res.text();
   if (!res.ok) throw new Error(`Merchize tracking HTTP ${res.status}: ${text.slice(0, 250)}`);
   return text ? JSON.parse(text) : {};
@@ -119,7 +127,7 @@ export async function createMerchizeOrder(baseUrl: string, apiKey: string, paylo
   const url = `${clean(baseUrl)}/order/external/orders/catalog`;
   const res = await fetch(url, {
     method: "POST",
-    headers: { "x-api-key": apiKey, "Content-Type": "application/json" },
+    headers: mzHeaders(apiKey),
     body: JSON.stringify(payload),
   });
   const text = await res.text();
@@ -155,7 +163,7 @@ export async function createMerchizeTiktokOrder(baseUrl: string, apiKey: string,
   const url = `${clean(baseUrl)}/order/external/tiktok-shipping/orders/catalog`;
   const res = await fetch(url, {
     method: "POST",
-    headers: { "x-api-key": apiKey, "Content-Type": "application/json" },
+    headers: mzHeaders(apiKey),
     body: JSON.stringify(payload),
   });
   const text = await res.text();
@@ -208,7 +216,7 @@ export async function getMerchizeTrackingSmart(
 /** GET tất cả variant của 1 product Merchize (x-api-key). */
 export async function getMerchizeVariants(baseUrl: string, apiKey: string, productId: string): Promise<unknown> {
   const url = `${clean(baseUrl)}/product/products/${encodeURIComponent(productId)}/all-variants`;
-  const res = await fetch(url, { headers: { "x-api-key": apiKey, "Content-Type": "application/json" } });
+  const res = await fetch(url, { headers: mzHeaders(apiKey) });
   const text = await res.text();
   if (!res.ok) throw new Error(`Merchize variants HTTP ${res.status}: ${text.slice(0, 250)}`);
   return text ? JSON.parse(text) : {};
@@ -277,7 +285,7 @@ export async function getMerchizeCatalog(
   p.set("page", String(opts.page ?? 1));
   if (opts.search) p.set("search", opts.search);
   const url = `${clean(baseUrl)}/product/catalog?${p.toString()}`;
-  const res = await fetch(url, { headers: { "x-api-key": apiKey, "Content-Type": "application/json" } });
+  const res = await fetch(url, { headers: mzHeaders(apiKey) });
   const text = await res.text();
   if (!res.ok) throw new Error(`Merchize catalog HTTP ${res.status}: ${text.slice(0, 250)}`);
   return text ? JSON.parse(text) : {};

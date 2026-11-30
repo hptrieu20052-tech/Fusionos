@@ -40,7 +40,7 @@ export async function POST(req: NextRequest) {
   try {
     const credentials = b.method === "gsheet"
       ? { kind: "gsheet", sheetId: String(b.sheetId || "").trim(), tab: String(b.tab || "").trim() }
-      : (b.apiKey ? { apiKey: b.apiKey } : null);
+      : (b.apiKey ? { apiKey: String(b.apiKey).trim().replace(/^bearer\s+/i, "").replace(/^["']|["']$/g, "").trim() } : null);
     const [f] = await db.insert(schema.fulfillers).values({
       name: b.name.trim(), method: b.method, apiEndpoint: b.apiEndpoint || null,
       webhookSecret: b.webhookSecret || null, autoPush: !!b.autoPush,
@@ -73,11 +73,14 @@ export async function PATCH(req: NextRequest) {
   if ((typeof b.apiKey === "string" && b.apiKey) || (b.shopId !== undefined && b.shopId !== "") || (b.identifier !== undefined && b.identifier !== "") || typeof b.warehouse === "string" || typeof b.carrier === "string" || typeof b.shipCode === "string") {
     const [cur] = await db.select().from(schema.fulfillers).where(eq(schema.fulfillers.id, b.id)).limit(1);
     const prev = (cur?.credentials ?? {}) as Record<string, unknown>;
+    // v697 · LÀM SẠCH key khi lưu: cắt khoảng trắng/xuống dòng 2 đầu, bỏ "Bearer " và quote dán dư.
+    // Token JWT dài, copy qua chat/note rất hay dính ký tự thừa → API trả 403 mà nhìn không ra.
+    const cleanKey = (v: unknown) => String(v).trim().replace(/^bearer\s+/i, "").replace(/^["']|["']$/g, "").trim();
     const next: Record<string, unknown> = {
       ...prev,
-      ...(b.apiKey ? { apiKey: b.apiKey } : {}),
-      ...(b.shopId !== undefined && b.shopId !== "" ? { shopId: String(b.shopId) } : {}),
-      ...(b.identifier !== undefined && b.identifier !== "" ? { identifier: String(b.identifier) } : {}),
+      ...(b.apiKey ? { apiKey: cleanKey(b.apiKey) } : {}),
+      ...(b.shopId !== undefined && b.shopId !== "" ? { shopId: String(b.shopId).trim() } : {}),
+      ...(b.identifier !== undefined && b.identifier !== "" ? { identifier: String(b.identifier).trim() } : {}),
     };
     // warehouse/carrier: cho phép XOÁ khi để trống
     if (typeof b.warehouse === "string") { const w = b.warehouse.trim(); if (w) next.warehouse = w; else delete next.warehouse; }

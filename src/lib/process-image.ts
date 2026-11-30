@@ -28,6 +28,19 @@ export async function processFile(fileId: string): Promise<ProcessResult> {
     await db.update(schema.designFiles).set({ processingStatus: "ready" }).where(eq(schema.designFiles.id, f.id));
     return { ok: true, skipped: "embroidery" };
   }
+  // v695 · VECTOR in ấn (.eps/.ai/.pdf) — sharp/libvips trên Vercel không build kèm ghostscript/pdfium
+  // nên mở là lỗi → retry 3 lần rồi "failed" đỏ dù file hợp lệ. Đánh ready luôn, không thumbnail (giống .dst).
+  const VEC_RX = /\.(eps|ai|pdf)(\?|#|$)/i;
+  if (VEC_RX.test(f.filename ?? "") || VEC_RX.test(f.storageKey)) {
+    await db.update(schema.designFiles).set({ processingStatus: "ready" }).where(eq(schema.designFiles.id, f.id));
+    return { ok: true, skipped: "vector" };
+  }
+  // v695 · File quá nặng (EPS/TIFF 300MB…) — readFile kéo NGUYÊN file vào RAM function là OOM/timeout.
+  // Bỏ thumbnail, đánh ready: file vẫn tải về/đẩy fulfill bình thường qua URL gốc.
+  if ((f.sizeBytes ?? 0) > 200 * 1048576) {
+    await db.update(schema.designFiles).set({ processingStatus: "ready" }).where(eq(schema.designFiles.id, f.id));
+    return { ok: true, skipped: "too-large" };
+  }
 
   await db.update(schema.designFiles).set({ processingStatus: "processing" }).where(eq(schema.designFiles.id, f.id));
   try {
