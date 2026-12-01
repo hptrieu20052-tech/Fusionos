@@ -24,7 +24,7 @@ function sanitizeForJSON(s: string): string {
 // SUY NGHĨ trước khi viết, và phần đó ĐẾM VÀO max_tokens. Cạn token trong lúc nghĩ ⇒ content rỗng
 // kèm finish_reason=length ⇒ cả lần gọi mất trắng. Việc viết copy không cần suy luận sâu, nên các
 // route copywriting truyền "low" để token dồn vào phần chữ. Model không suy luận bỏ qua field này.
-export async function orChatJSON<T>(system: string, user: string, opts?: { model?: string; maxTokens?: number; temperature?: number; images?: string[]; timeoutMs?: number; reasoning?: "low" | "medium" | "high" }): Promise<T> {
+export async function orChatJSON<T>(system: string, user: string, opts?: { model?: string; maxTokens?: number; temperature?: number; images?: string[]; timeoutMs?: number; reasoning?: "low" | "medium" | "high"; plainFormat?: boolean }): Promise<T> {
   const key = KEY();
   if (!key) throw new Error("OPENROUTER_API_KEY chưa cấu hình trong env (Vercel → Settings → Environment Variables).");
   // Dọn lone-surrogate / ký tự điều khiển trước khi dựng JSON — nếu không, provider trả HTTP 400
@@ -49,7 +49,10 @@ export async function orChatJSON<T>(system: string, user: string, opts?: { model
       body: JSON.stringify({
         model: opts?.model ?? TEXT_MODEL(),
         messages: [{ role: "system", content: systemSafe }, { role: "user", content: userContent }],
-        response_format: { type: "json_object" },
+        // v707 · plainFormat: Perplexity bỏ hỗ trợ "json_object" (chỉ nhận json_schema/text → HTTP 400
+        // "response_format.type must be one of json_schema, text"). Model nào kén thì bỏ hẳn field này —
+        // prompt đã ép STRICT JSON + parseLooseJSON tự vá, không cần server ép format.
+        ...(opts?.plainFormat ? {} : { response_format: { type: "json_object" } }),
         max_tokens: opts?.maxTokens ?? 3000,
         temperature: opts?.temperature ?? 0.8,
         ...(opts?.reasoning ? { reasoning: { effort: opts.reasoning } } : {}),

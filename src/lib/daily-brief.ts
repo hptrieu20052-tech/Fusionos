@@ -94,7 +94,9 @@ export async function fetchGoogleTrends(): Promise<GTrendItem[]> {
     });
     if (!res.ok) return [];
     const xml = await res.text();
-    const unc = (s: string) => s.replace(/<!\[CDATA\[|\]\]>/g, "").replace(/&amp;/g, "&").trim();
+    // v707 · decode đủ entity (feed hay double-encode: &amp;#39; → &#39; → ') — trước chỉ decode &amp; nên UI lòi "&apos;"
+    const unc = (s: string) => s.replace(/<!\[CDATA\[|\]\]>/g, "").replace(/&amp;/g, "&")
+      .replace(/&(?:apos|#0*39);/g, "'").replace(/&(?:quot|#0*34);/g, '"').replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&#0*38;/g, "&").trim();
     const out: GTrendItem[] = [];
     const items = xml.split("<item>").slice(1, 21);
     for (const it of items) {
@@ -141,7 +143,8 @@ export async function generateDailyBrief(events?: GiftEvent[]): Promise<DailyBri
 
   const j = await orChatJSON<{ trends?: BriefTrend[]; eventIdeas?: { event: string; ideas: string[] }[] }>(
     system, user,
-    { model, maxTokens: 3500, temperature: 0.7, timeoutMs: 50000 },
+    // v707 · plainFormat: Perplexity không nhận response_format json_object nữa (HTTP 400) — bỏ ép format
+    { model, maxTokens: 3500, temperature: 0.7, timeoutMs: 50000, plainFormat: true },
   );
 
   const clean = (a?: string[]) => (Array.isArray(a) ? a.filter((x) => typeof x === "string" && x.trim()).slice(0, 8) : []);

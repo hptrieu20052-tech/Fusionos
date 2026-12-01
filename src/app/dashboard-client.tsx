@@ -142,6 +142,170 @@ export default function DashboardClient({ canDesigns, canOrders, canVideos, isAd
         <DateRangePicker value={dr} onChange={setDr} align="right" />
       </div>
 
+
+      {/* v698 · TEAM LEADERBOARD — 3 bảng đua: Seller / Designer / Creator. Toàn công ty, mọi role
+          thấy thứ hạng + số lượng; cột $ chỉ admin. Dòng của CHÍNH MÌNH tô sáng + chip YOU. */}
+      {lb && (lb.sellers.length + lb.designers.length + lb.creators.length > 0) && (
+        <div style={{ padding: 18, marginBottom: 14, borderRadius: 18, background: "linear-gradient(135deg,#0E2248 0%,#17315E 55%,#1B3F74 100%)", border: "1px solid #2A4A85", boxShadow: "0 6px 24px rgba(14,34,72,.28)" }}>
+          {/* v700 · style "game leaderboard" theo mẫu user gửi, tông xanh navy FUSION */}
+          <div style={{ textAlign: "center", marginBottom: 14 }}>
+            <span style={{ display: "inline-flex", alignItems: "center", background: "linear-gradient(135deg,#2F6BD8,#5A95EE)", color: "#fff", fontWeight: 800, fontSize: 14, letterSpacing: 2.5, textTransform: "uppercase", borderRadius: 999, padding: "7px 28px", boxShadow: "0 3px 12px rgba(47,107,216,.5)" }}><IconTrophy />Leaderboard</span>
+            <div style={{ color: "#9CC2FF", fontSize: 11.5, marginTop: 7 }}>Where do you rank this period?</div>
+          </div>
+          <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(290px, 1fr))", gap: 10 }}>
+            {([
+              { title: "Sellers", color: "#3FBF86", rows: lb.sellers, prim: (x: LbRow) => x.orders, primLabel: (x: LbRow) => `${x.orders.toLocaleString()} orders`, sub: (x: LbRow) => `${x.items.toLocaleString()} items` },
+              { title: "Designers", color: "#A78BFA", rows: lb.designers, prim: (x: LbRow) => x.designs, primLabel: (x: LbRow) => `${x.designs.toLocaleString()} designs`, sub: (x: LbRow) => `${x.sales.toLocaleString()} sales` },
+              { title: "Creators", color: "#F0A75A", rows: lb.creators, prim: (x: LbRow) => x.designs + x.videos, primLabel: (x: LbRow) => `${(x.designs + x.videos).toLocaleString()} works`, sub: (x: LbRow) => `${x.videos.toLocaleString()} vids · ${x.sales.toLocaleString()} sales` },
+            ] as const).map((board) => {
+              if (!board.rows.length) return null;
+              const max = Math.max(...board.rows.map(board.prim), 1);
+              const myIdx = board.rows.findIndex((x) => x.id === lb.me);
+              // v701 · user chốt GỌN: chỉ TOP 3 + dòng YOU kèm hạng thật (ngoài top 3 → hiện dưới dấu ⋯)
+              const shown: { row: LbRow; rank: number }[] = board.rows.slice(0, 3).map((row, i) => ({ row, rank: i }));
+              const myBeyond = myIdx >= 3 ? { row: board.rows[myIdx], rank: myIdx } : null;
+              return (
+                <div key={board.title} style={{ border: "1px solid rgba(255,255,255,.10)", borderRadius: 14, padding: "12px 12px", background: "rgba(255,255,255,.05)", borderTop: `3px solid ${board.color}` }}>
+                  <div style={{ fontWeight: 800, fontSize: 13, marginBottom: 8, color: board.color, letterSpacing: 0.5 }}>{board.title}</div>
+                  {[...shown, ...(myBeyond ? [myBeyond] : [])].map(({ row, rank }) => {
+                    const isMe = row.id === lb.me;
+                    return (
+                      <div key={row.id} style={{ padding: "6px 8px", borderRadius: 12, marginBottom: 4, background: isMe ? "rgba(90,160,255,.22)" : "rgba(255,255,255,.06)", border: isMe ? "1px solid #5AA0FF" : "1px solid rgba(255,255,255,.07)" }}>
+                        {myBeyond && rank === myBeyond.rank && <div style={{ textAlign: "center", color: "rgba(255,255,255,.45)", fontSize: 10, lineHeight: "8px" }}>⋯</div>}
+                        <div style={{ display: "flex", alignItems: "center", gap: 7 }}>
+                          {rank < 3
+                            ? <IconMedal n={rank + 1} disc={RANK_BG[rank]} />
+                            : <span style={{ width: 21, height: 21, borderRadius: 999, flexShrink: 0, display: "inline-flex", alignItems: "center", justifyContent: "center", fontSize: 10, fontWeight: 800, color: "#9CC2FF", border: "1px solid rgba(255,255,255,.25)" }}>{rank + 1}</span>}
+                          {row.avatar
+                            // eslint-disable-next-line @next/next/no-img-element
+                            ? <img src={row.avatar} alt="" style={{ width: 22, height: 22, borderRadius: 999, objectFit: "cover", flexShrink: 0, border: "1.5px solid rgba(255,255,255,.8)" }} />
+                            : <span style={{ width: 22, height: 22, borderRadius: 999, flexShrink: 0, display: "inline-flex", alignItems: "center", justifyContent: "center", fontSize: 9, fontWeight: 800, color: "#fff", background: avColor(row.name || "?"), boxShadow: "0 0 0 1.5px rgba(255,255,255,.55)" }}>{initialsOf(row.name || "?")}</span>}
+                          <span style={{ fontWeight: isMe ? 800 : 600, fontSize: 12.5, color: "#fff", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", flex: 1 }}>
+                            {row.name || "(No name)"}{isMe && <span style={{ marginLeft: 6, fontSize: 9.5, fontWeight: 800, color: "#fff", background: "#3E7BD6", borderRadius: 999, padding: "1px 6px", verticalAlign: "middle" }}>YOU</span>}
+                          </span>
+                          {/* v699 · nhân viên chỉ thấy THỨ HẠNG — số liệu (kể cả thanh so sánh) chỉ admin */}
+                          {lb.showStats && <span style={{ fontWeight: 800, fontSize: 12.5, color: "#8FD0FF", whiteSpace: "nowrap" }}>{board.primLabel(row)}</span>}
+                        </div>
+                        {lb.showStats && (
+                        <div style={{ display: "flex", alignItems: "center", gap: 7, marginTop: 3 }}>
+                          <span style={{ width: 24, flexShrink: 0 }} />
+                          <div style={{ flex: 1, height: 5, borderRadius: 999, background: "rgba(255,255,255,.14)", overflow: "hidden" }}>
+                            <div style={{ width: `${Math.max(2, Math.round((board.prim(row) / max) * 100))}%`, height: "100%", borderRadius: 999, background: board.color, opacity: isMe ? 1 : 0.8 }} />
+                          </div>
+                          <span style={{ fontSize: 10.5, color: "rgba(255,255,255,.55)", whiteSpace: "nowrap" }}>{board.sub(row)}{lb.showMoney ? ` · ${money(row.revenue)}` : ""}</span>
+                        </div>
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
+              );
+            })}
+          </div>
+        </div>
+      )}
+
+          {/* v707 · GOOGLE TRENDS — panel RIÊNG nằm TRÊN Daily Brief (user chốt 01/12); "Trending now" NGUYÊN BẢN — seller tự chọn lọc; selector giờ riêng */}
+          {gt && gt.items.length > 0 && (
+            <div className="panel" style={{ padding: 16, marginBottom: 14 }}>
+              <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", flexWrap: "wrap", gap: 8, marginBottom: 8 }}>
+                <div style={{ fontWeight: 800, fontSize: 13 }}>Google Trends <span style={{ color: "var(--muted)", fontWeight: 500, fontSize: 11.5 }}>· Trending now · US{gt.fallback ? " · (this window unavailable — showing ~24h)" : ""}</span></div>
+                <div style={{ display: "flex", alignItems: "center", gap: 4 }}>
+                  {([[4, "4h"], [24, "24h"], [48, "48h"], [168, "7d"]] as [number, string][]).map(([h, l]) => (
+                    <button key={h} onClick={() => setGtHours(h)} disabled={gtBusy}
+                      style={{ fontSize: 11, fontWeight: 700, padding: "3px 10px", borderRadius: 999, cursor: "pointer", border: "1px solid " + (gtHours === h ? "#3E7BD6" : "var(--line)"), background: gtHours === h ? "#3E7BD6" : "#fff", color: gtHours === h ? "#fff" : "var(--muted)" }}>{l}</button>
+                  ))}
+                  <a href="https://trends.google.com/trending?geo=US" target="_blank" rel="noreferrer" style={{ fontSize: 11, color: "#3E7BD6", marginLeft: 6, textDecoration: "none", fontWeight: 600 }}>Open ↗</a>
+                </div>
+              </div>
+              {/* v706 · card như app Thịnh hành: query + volume, TIÊU ĐỀ TIN đầy đủ (2 dòng) + nguồn + ẢNH */}
+              <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(310px, 1fr))", gap: 8, opacity: gtBusy ? 0.5 : 1 }}>
+                {gt.items.map((x, i) => (
+                  <a key={i} href={`https://trends.google.com/trends/explore?q=${encodeURIComponent(x.q)}&geo=US`} target="_blank" rel="noreferrer"
+                    style={{ display: "flex", alignItems: "center", gap: 10, padding: "8px 10px", borderRadius: 10, border: "1px solid var(--line)", textDecoration: "none", color: "inherit", background: "#fff" }}>
+                    <span style={{ fontSize: 11, fontWeight: 700, color: "var(--faint)", width: 18, flexShrink: 0, textAlign: "right" }}>{i + 1}</span>
+                    <div style={{ flex: 1, minWidth: 0 }}>
+                      <div style={{ fontSize: 13, fontWeight: 800, textTransform: "capitalize", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                        {x.q}{x.traffic && <span style={{ fontSize: 10.5, fontWeight: 700, color: "#2FA36B", marginLeft: 7 }}>{x.traffic} searches</span>}
+                      </div>
+                      {x.news[0] && (
+                        <div style={{ fontSize: 11.5, color: "var(--muted)", lineHeight: 1.4, marginTop: 2, display: "-webkit-box", WebkitLineClamp: 2, WebkitBoxOrient: "vertical" as const, overflow: "hidden" }}>{x.news[0]}</div>
+                      )}
+                      {x.source && <div style={{ fontSize: 10.5, color: "var(--faint)", marginTop: 2 }}>{x.source}</div>}
+                    </div>
+                    {x.img && (
+                      // eslint-disable-next-line @next/next/no-img-element
+                      <img src={x.img} alt="" style={{ width: 56, height: 56, borderRadius: 10, objectFit: "cover", flexShrink: 0 }} />
+                    )}
+                  </a>
+                ))}
+              </div>
+            </div>
+          )}
+
+      {/* v696 · DAILY BRIEF — sự kiện quà tặng sắp tới + trend POD kèm Ý TƯỞNG THIẾT KẾ cụ thể.
+          Hiện cho MỌI role (seller là đối tượng chính). Events tính trong code (luôn đúng);
+          trends do AI sinh 1 lần/ngày qua cron — chưa có thì chỉ hiện events. */}
+      {brief && (brief.events.length > 0 || brief.brief) && (
+        <div className="panel" style={{ padding: 16, marginBottom: 14 }}>
+          <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", marginBottom: 10 }}>
+            <div style={{ fontWeight: 800, fontSize: 14.5 }}>Daily Brief <span style={{ color: "var(--muted)", fontWeight: 500, fontSize: 12 }}>· gift events & POD trends{brief.brief ? ` · ${brief.brief.date}` : ""}</span></div>
+            {isAdmin && <button className="btn" style={{ fontSize: 12, padding: "4px 10px" }} disabled={briefBusy} onClick={regenBrief}>{briefBusy ? "Generating…" : "↻ Refresh trends"}</button>}
+          </div>
+
+          {/* Sự kiện sắp tới — countdown + phase hành động */}
+          {brief.events.length > 0 && (
+            <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(250px, 1fr))", gap: 10, marginBottom: brief.brief ? 14 : 0 }}>
+              {brief.events.map((e) => {
+                const ph = PHASE_UI[e.phase] ?? PHASE_UI.radar;
+                const ideas = brief.brief?.eventIdeas?.find((x) => x.event.toLowerCase() === e.name.toLowerCase())?.ideas ?? [];
+                return (
+                  <div key={e.name} style={{ border: "1px solid var(--line)", borderRadius: 12, padding: "11px 13px", background: "#fff", borderTop: `3px solid ${ph.color}` }}>
+                    <div style={{ display: "flex", justifyContent: "space-between", alignItems: "baseline", gap: 8 }}>
+                      <div style={{ fontWeight: 800, fontSize: 13 }}>{e.name}</div>
+                      <div style={{ fontSize: 11.5, color: "var(--muted)", whiteSpace: "nowrap" }}>{e.date.slice(5)} · <b style={{ color: e.daysLeft <= 10 ? "var(--red)" : "var(--ink)" }}>{e.daysLeft}d</b></div>
+                    </div>
+                    <div style={{ display: "inline-block", fontSize: 10.5, fontWeight: 700, color: "#fff", background: ph.color, borderRadius: 999, padding: "1.5px 8px", margin: "5px 0 6px" }}>{ph.label}</div>
+                    <div style={{ fontSize: 11.5, color: "var(--muted)", lineHeight: 1.45 }}>{e.angle}</div>
+                    {ideas.length > 0 && (
+                      <div style={{ marginTop: 6, borderTop: "1px dashed var(--line)", paddingTop: 6 }}>
+                        {ideas.slice(0, 3).map((i, k) => <div key={k} style={{ fontSize: 11.5, lineHeight: 1.45, padding: "1.5px 0 1.5px 8px", borderLeft: "2px solid var(--line)" }}>{i}</div>)}
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+          )}
+
+          {/* Trending — AI sinh hàng ngày, mỗi trend kèm ý tưởng thiết kế bám danh mục sản phẩm */}
+          {brief.brief ? (
+            <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(320px, 1fr))", gap: 10 }}>
+              {brief.brief.trends.map((tt, i) => (
+                <div key={i} style={{ border: "1px solid var(--line)", borderRadius: 12, padding: "12px 14px", background: "#fff" }}>
+                  <div style={{ fontWeight: 800, fontSize: 13, marginBottom: 4 }}>
+                    {tt.title}
+                    {/* v704 · trend lấy từ Google Trends thật → chip nguồn + volume (không emoji) */}
+                    {tt.source === "google" && <span style={{ marginLeft: 7, fontSize: 9.5, fontWeight: 700, color: "#3E7BD6", border: "1px solid rgba(62,123,214,.45)", borderRadius: 999, padding: "1px 7px", verticalAlign: "middle", whiteSpace: "nowrap" }}>Google Trends{tt.volume ? ` · ${tt.volume}` : ""}</span>}
+                  </div>
+                  <div style={{ fontSize: 12, color: "var(--muted)", lineHeight: 1.5, marginBottom: 6 }}>{tt.what}</div>
+                  {tt.products.length > 0 && (
+                    <div style={{ display: "flex", flexWrap: "wrap", gap: 4, marginBottom: 6 }}>
+                      {tt.products.map((p, k) => <span key={k} style={{ fontSize: 10.5, fontWeight: 600, border: "1px solid var(--line)", borderRadius: 999, padding: "1px 8px", color: "var(--muted)" }}>{p}</span>)}
+                    </div>
+                  )}
+                  {tt.ideas.map((idea, k) => <div key={k} style={{ fontSize: 12, lineHeight: 1.5, padding: "2px 0 2px 8px", borderLeft: "2px solid var(--line)", marginBottom: 2 }}>{idea}</div>)}
+                  {tt.keywords.length > 0 && <div style={{ fontSize: 11, color: "var(--faint)", marginTop: 6 }}>Keywords: {tt.keywords.join(" · ")}</div>}
+                </div>
+              ))}
+            </div>
+          ) : (
+            <div style={{ fontSize: 12.5, color: "var(--muted)" }}>Today&apos;s trend brief hasn&apos;t been generated yet — it runs automatically each day{isAdmin ? ", or click “↻ Refresh trends”." : "."}</div>
+          )}
+        </div>
+      )}
+
+      {/* v708 · user chốt thứ tự: Leaderboard → Trends → Brief → KPI → By channel */}
       {/* Khối KPI (đơn/tài chính) — admin xem toàn công ty; seller xem "Your Report" (của riêng mình) */}
       {(isAdmin || showSelf) && <>
       {showSelf && <div style={{ fontWeight: 800, fontSize: 15, margin: "2px 0 10px" }}>Your Report <span style={{ color: "var(--muted)", fontWeight: 500, fontSize: 12.5 }}>· your own numbers</span></div>}
@@ -212,168 +376,6 @@ export default function DashboardClient({ canDesigns, canOrders, canVideos, isAd
       )}
 
       </>}
-
-      {/* v698 · TEAM LEADERBOARD — 3 bảng đua: Seller / Designer / Creator. Toàn công ty, mọi role
-          thấy thứ hạng + số lượng; cột $ chỉ admin. Dòng của CHÍNH MÌNH tô sáng + chip YOU. */}
-      {lb && (lb.sellers.length + lb.designers.length + lb.creators.length > 0) && (
-        <div style={{ padding: 18, marginBottom: 14, borderRadius: 18, background: "linear-gradient(135deg,#0E2248 0%,#17315E 55%,#1B3F74 100%)", border: "1px solid #2A4A85", boxShadow: "0 6px 24px rgba(14,34,72,.28)" }}>
-          {/* v700 · style "game leaderboard" theo mẫu user gửi, tông xanh navy FUSION */}
-          <div style={{ textAlign: "center", marginBottom: 14 }}>
-            <span style={{ display: "inline-flex", alignItems: "center", background: "linear-gradient(135deg,#2F6BD8,#5A95EE)", color: "#fff", fontWeight: 800, fontSize: 14, letterSpacing: 2.5, textTransform: "uppercase", borderRadius: 999, padding: "7px 28px", boxShadow: "0 3px 12px rgba(47,107,216,.5)" }}><IconTrophy />Leaderboard</span>
-            <div style={{ color: "#9CC2FF", fontSize: 11.5, marginTop: 7 }}>Where do you rank this period?</div>
-          </div>
-          <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(290px, 1fr))", gap: 10 }}>
-            {([
-              { title: "Sellers", color: "#3FBF86", rows: lb.sellers, prim: (x: LbRow) => x.orders, primLabel: (x: LbRow) => `${x.orders.toLocaleString()} orders`, sub: (x: LbRow) => `${x.items.toLocaleString()} items` },
-              { title: "Designers", color: "#A78BFA", rows: lb.designers, prim: (x: LbRow) => x.designs, primLabel: (x: LbRow) => `${x.designs.toLocaleString()} designs`, sub: (x: LbRow) => `${x.sales.toLocaleString()} sales` },
-              { title: "Creators", color: "#F0A75A", rows: lb.creators, prim: (x: LbRow) => x.designs + x.videos, primLabel: (x: LbRow) => `${(x.designs + x.videos).toLocaleString()} works`, sub: (x: LbRow) => `${x.videos.toLocaleString()} vids · ${x.sales.toLocaleString()} sales` },
-            ] as const).map((board) => {
-              if (!board.rows.length) return null;
-              const max = Math.max(...board.rows.map(board.prim), 1);
-              const myIdx = board.rows.findIndex((x) => x.id === lb.me);
-              // v701 · user chốt GỌN: chỉ TOP 3 + dòng YOU kèm hạng thật (ngoài top 3 → hiện dưới dấu ⋯)
-              const shown: { row: LbRow; rank: number }[] = board.rows.slice(0, 3).map((row, i) => ({ row, rank: i }));
-              const myBeyond = myIdx >= 3 ? { row: board.rows[myIdx], rank: myIdx } : null;
-              return (
-                <div key={board.title} style={{ border: "1px solid rgba(255,255,255,.10)", borderRadius: 14, padding: "12px 12px", background: "rgba(255,255,255,.05)", borderTop: `3px solid ${board.color}` }}>
-                  <div style={{ fontWeight: 800, fontSize: 13, marginBottom: 8, color: board.color, letterSpacing: 0.5 }}>{board.title}</div>
-                  {[...shown, ...(myBeyond ? [myBeyond] : [])].map(({ row, rank }) => {
-                    const isMe = row.id === lb.me;
-                    return (
-                      <div key={row.id} style={{ padding: "6px 8px", borderRadius: 12, marginBottom: 4, background: isMe ? "rgba(90,160,255,.22)" : "rgba(255,255,255,.06)", border: isMe ? "1px solid #5AA0FF" : "1px solid rgba(255,255,255,.07)" }}>
-                        {myBeyond && rank === myBeyond.rank && <div style={{ textAlign: "center", color: "rgba(255,255,255,.45)", fontSize: 10, lineHeight: "8px" }}>⋯</div>}
-                        <div style={{ display: "flex", alignItems: "center", gap: 7 }}>
-                          {rank < 3
-                            ? <IconMedal n={rank + 1} disc={RANK_BG[rank]} />
-                            : <span style={{ width: 21, height: 21, borderRadius: 999, flexShrink: 0, display: "inline-flex", alignItems: "center", justifyContent: "center", fontSize: 10, fontWeight: 800, color: "#9CC2FF", border: "1px solid rgba(255,255,255,.25)" }}>{rank + 1}</span>}
-                          {row.avatar
-                            // eslint-disable-next-line @next/next/no-img-element
-                            ? <img src={row.avatar} alt="" style={{ width: 22, height: 22, borderRadius: 999, objectFit: "cover", flexShrink: 0, border: "1.5px solid rgba(255,255,255,.8)" }} />
-                            : <span style={{ width: 22, height: 22, borderRadius: 999, flexShrink: 0, display: "inline-flex", alignItems: "center", justifyContent: "center", fontSize: 9, fontWeight: 800, color: "#fff", background: avColor(row.name || "?"), boxShadow: "0 0 0 1.5px rgba(255,255,255,.55)" }}>{initialsOf(row.name || "?")}</span>}
-                          <span style={{ fontWeight: isMe ? 800 : 600, fontSize: 12.5, color: "#fff", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", flex: 1 }}>
-                            {row.name || "(No name)"}{isMe && <span style={{ marginLeft: 6, fontSize: 9.5, fontWeight: 800, color: "#fff", background: "#3E7BD6", borderRadius: 999, padding: "1px 6px", verticalAlign: "middle" }}>YOU</span>}
-                          </span>
-                          {/* v699 · nhân viên chỉ thấy THỨ HẠNG — số liệu (kể cả thanh so sánh) chỉ admin */}
-                          {lb.showStats && <span style={{ fontWeight: 800, fontSize: 12.5, color: "#8FD0FF", whiteSpace: "nowrap" }}>{board.primLabel(row)}</span>}
-                        </div>
-                        {lb.showStats && (
-                        <div style={{ display: "flex", alignItems: "center", gap: 7, marginTop: 3 }}>
-                          <span style={{ width: 24, flexShrink: 0 }} />
-                          <div style={{ flex: 1, height: 5, borderRadius: 999, background: "rgba(255,255,255,.14)", overflow: "hidden" }}>
-                            <div style={{ width: `${Math.max(2, Math.round((board.prim(row) / max) * 100))}%`, height: "100%", borderRadius: 999, background: board.color, opacity: isMe ? 1 : 0.8 }} />
-                          </div>
-                          <span style={{ fontSize: 10.5, color: "rgba(255,255,255,.55)", whiteSpace: "nowrap" }}>{board.sub(row)}{lb.showMoney ? ` · ${money(row.revenue)}` : ""}</span>
-                        </div>
-                        )}
-                      </div>
-                    );
-                  })}
-                </div>
-              );
-            })}
-          </div>
-        </div>
-      )}
-
-      {/* v696 · DAILY BRIEF — sự kiện quà tặng sắp tới + trend POD kèm Ý TƯỞNG THIẾT KẾ cụ thể.
-          Hiện cho MỌI role (seller là đối tượng chính). Events tính trong code (luôn đúng);
-          trends do AI sinh 1 lần/ngày qua cron — chưa có thì chỉ hiện events. */}
-      {brief && (brief.events.length > 0 || brief.brief) && (
-        <div className="panel" style={{ padding: 16, marginBottom: 14 }}>
-          <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", marginBottom: 10 }}>
-            <div style={{ fontWeight: 800, fontSize: 14.5 }}>Daily Brief <span style={{ color: "var(--muted)", fontWeight: 500, fontSize: 12 }}>· gift events & POD trends{brief.brief ? ` · ${brief.brief.date}` : ""}</span></div>
-            {isAdmin && <button className="btn" style={{ fontSize: 12, padding: "4px 10px" }} disabled={briefBusy} onClick={regenBrief}>{briefBusy ? "Generating…" : "↻ Refresh trends"}</button>}
-          </div>
-
-          {/* Sự kiện sắp tới — countdown + phase hành động */}
-          {brief.events.length > 0 && (
-            <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(250px, 1fr))", gap: 10, marginBottom: brief.brief ? 14 : 0 }}>
-              {brief.events.map((e) => {
-                const ph = PHASE_UI[e.phase] ?? PHASE_UI.radar;
-                const ideas = brief.brief?.eventIdeas?.find((x) => x.event.toLowerCase() === e.name.toLowerCase())?.ideas ?? [];
-                return (
-                  <div key={e.name} style={{ border: "1px solid var(--line)", borderRadius: 12, padding: "11px 13px", background: "#fff", borderTop: `3px solid ${ph.color}` }}>
-                    <div style={{ display: "flex", justifyContent: "space-between", alignItems: "baseline", gap: 8 }}>
-                      <div style={{ fontWeight: 800, fontSize: 13 }}>{e.name}</div>
-                      <div style={{ fontSize: 11.5, color: "var(--muted)", whiteSpace: "nowrap" }}>{e.date.slice(5)} · <b style={{ color: e.daysLeft <= 10 ? "var(--red)" : "var(--ink)" }}>{e.daysLeft}d</b></div>
-                    </div>
-                    <div style={{ display: "inline-block", fontSize: 10.5, fontWeight: 700, color: "#fff", background: ph.color, borderRadius: 999, padding: "1.5px 8px", margin: "5px 0 6px" }}>{ph.label}</div>
-                    <div style={{ fontSize: 11.5, color: "var(--muted)", lineHeight: 1.45 }}>{e.angle}</div>
-                    {ideas.length > 0 && (
-                      <div style={{ marginTop: 6, borderTop: "1px dashed var(--line)", paddingTop: 6 }}>
-                        {ideas.slice(0, 3).map((i, k) => <div key={k} style={{ fontSize: 11.5, lineHeight: 1.45, padding: "1.5px 0 1.5px 8px", borderLeft: "2px solid var(--line)" }}>{i}</div>)}
-                      </div>
-                    )}
-                  </div>
-                );
-              })}
-            </div>
-          )}
-
-          {/* v705 · GOOGLE TRENDS "Trending now" NGUYÊN BẢN — seller tự chọn lọc; selector giờ riêng */}
-          {gt && gt.items.length > 0 && (
-            <div style={{ border: "1px solid var(--line)", borderRadius: 12, padding: "12px 14px", background: "#fff", marginBottom: 14 }}>
-              <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", flexWrap: "wrap", gap: 8, marginBottom: 8 }}>
-                <div style={{ fontWeight: 800, fontSize: 13 }}>Google Trends <span style={{ color: "var(--muted)", fontWeight: 500, fontSize: 11.5 }}>· Trending now · US{gt.fallback ? " · (this window unavailable — showing ~24h)" : ""}</span></div>
-                <div style={{ display: "flex", alignItems: "center", gap: 4 }}>
-                  {([[4, "4h"], [24, "24h"], [48, "48h"], [168, "7d"]] as [number, string][]).map(([h, l]) => (
-                    <button key={h} onClick={() => setGtHours(h)} disabled={gtBusy}
-                      style={{ fontSize: 11, fontWeight: 700, padding: "3px 10px", borderRadius: 999, cursor: "pointer", border: "1px solid " + (gtHours === h ? "#3E7BD6" : "var(--line)"), background: gtHours === h ? "#3E7BD6" : "#fff", color: gtHours === h ? "#fff" : "var(--muted)" }}>{l}</button>
-                  ))}
-                  <a href="https://trends.google.com/trending?geo=US" target="_blank" rel="noreferrer" style={{ fontSize: 11, color: "#3E7BD6", marginLeft: 6, textDecoration: "none", fontWeight: 600 }}>Open ↗</a>
-                </div>
-              </div>
-              {/* v706 · card như app Thịnh hành: query + volume, TIÊU ĐỀ TIN đầy đủ (2 dòng) + nguồn + ẢNH */}
-              <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(310px, 1fr))", gap: 8, opacity: gtBusy ? 0.5 : 1 }}>
-                {gt.items.map((x, i) => (
-                  <a key={i} href={`https://trends.google.com/trends/explore?q=${encodeURIComponent(x.q)}&geo=US`} target="_blank" rel="noreferrer"
-                    style={{ display: "flex", alignItems: "center", gap: 10, padding: "8px 10px", borderRadius: 10, border: "1px solid var(--line)", textDecoration: "none", color: "inherit", background: "#fff" }}>
-                    <span style={{ fontSize: 11, fontWeight: 700, color: "var(--faint)", width: 18, flexShrink: 0, textAlign: "right" }}>{i + 1}</span>
-                    <div style={{ flex: 1, minWidth: 0 }}>
-                      <div style={{ fontSize: 13, fontWeight: 800, textTransform: "capitalize", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
-                        {x.q}{x.traffic && <span style={{ fontSize: 10.5, fontWeight: 700, color: "#2FA36B", marginLeft: 7 }}>{x.traffic} searches</span>}
-                      </div>
-                      {x.news[0] && (
-                        <div style={{ fontSize: 11.5, color: "var(--muted)", lineHeight: 1.4, marginTop: 2, display: "-webkit-box", WebkitLineClamp: 2, WebkitBoxOrient: "vertical" as const, overflow: "hidden" }}>{x.news[0]}</div>
-                      )}
-                      {x.source && <div style={{ fontSize: 10.5, color: "var(--faint)", marginTop: 2 }}>{x.source}</div>}
-                    </div>
-                    {x.img && (
-                      // eslint-disable-next-line @next/next/no-img-element
-                      <img src={x.img} alt="" style={{ width: 56, height: 56, borderRadius: 10, objectFit: "cover", flexShrink: 0 }} />
-                    )}
-                  </a>
-                ))}
-              </div>
-            </div>
-          )}
-
-          {/* Trending — AI sinh hàng ngày, mỗi trend kèm ý tưởng thiết kế bám danh mục sản phẩm */}
-          {brief.brief ? (
-            <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(320px, 1fr))", gap: 10 }}>
-              {brief.brief.trends.map((tt, i) => (
-                <div key={i} style={{ border: "1px solid var(--line)", borderRadius: 12, padding: "12px 14px", background: "#fff" }}>
-                  <div style={{ fontWeight: 800, fontSize: 13, marginBottom: 4 }}>
-                    {tt.title}
-                    {/* v704 · trend lấy từ Google Trends thật → chip nguồn + volume (không emoji) */}
-                    {tt.source === "google" && <span style={{ marginLeft: 7, fontSize: 9.5, fontWeight: 700, color: "#3E7BD6", border: "1px solid rgba(62,123,214,.45)", borderRadius: 999, padding: "1px 7px", verticalAlign: "middle", whiteSpace: "nowrap" }}>Google Trends{tt.volume ? ` · ${tt.volume}` : ""}</span>}
-                  </div>
-                  <div style={{ fontSize: 12, color: "var(--muted)", lineHeight: 1.5, marginBottom: 6 }}>{tt.what}</div>
-                  {tt.products.length > 0 && (
-                    <div style={{ display: "flex", flexWrap: "wrap", gap: 4, marginBottom: 6 }}>
-                      {tt.products.map((p, k) => <span key={k} style={{ fontSize: 10.5, fontWeight: 600, border: "1px solid var(--line)", borderRadius: 999, padding: "1px 8px", color: "var(--muted)" }}>{p}</span>)}
-                    </div>
-                  )}
-                  {tt.ideas.map((idea, k) => <div key={k} style={{ fontSize: 12, lineHeight: 1.5, padding: "2px 0 2px 8px", borderLeft: "2px solid var(--line)", marginBottom: 2 }}>{idea}</div>)}
-                  {tt.keywords.length > 0 && <div style={{ fontSize: 11, color: "var(--faint)", marginTop: 6 }}>Keywords: {tt.keywords.join(" · ")}</div>}
-                </div>
-              ))}
-            </div>
-          ) : (
-            <div style={{ fontSize: 12.5, color: "var(--muted)" }}>Today&apos;s trend brief hasn&apos;t been generated yet — it runs automatically each day{isAdmin ? ", or click “↻ Refresh trends”." : "."}</div>
-          )}
-        </div>
-      )}
 
       {/* v687 · By channel — bảng tổng theo SÀN · v690 chỉ admin thấy · v701b user chốt: nằm DƯỚI Leaderboard */}
       {isAdmin && chans && chans.length > 0 && (
