@@ -13,7 +13,7 @@ import { readFile, writeFile } from "@/lib/storage";
 import { orChatJSON } from "@/lib/ai/openrouter";
 import { upcomingGiftEvents, type GiftEvent } from "@/lib/gift-events";
 
-export type BriefTrend = { title: string; what: string; products: string[]; ideas: string[]; keywords: string[] };
+export type BriefTrend = { title: string; what: string; source?: string; volume?: string; products: string[]; ideas: string[]; keywords: string[] };
 export type DailyBrief = {
   date: string;           // YYYY-MM-DD (UTC)
   generatedAt: string;
@@ -45,10 +45,76 @@ export async function readDailyBrief(): Promise<DailyBrief | null> {
   return null;
 }
 
+// v704 · Kéo "Trending now" THẬT từ Google Trends (đúng app Thịnh hành user xem) qua feed RSS
+// chính chủ geo=US — không cần key. AI chỉ còn việc LỌC (bỏ thể thao/chính trị/tin buồn) + sinh
+// ý tưởng POD cho từ khoá khai thác được, kèm volume thật. Feed lỗi/đổi → bỏ qua, brief vẫn chạy như cũ.
+// v705 · export: user chốt "cứ kéo về, seller tự chọn lọc" — /api/dashboard/trending trả NGUYÊN danh sách
+// live cho client, không qua AI lọc. (AI brief vẫn dùng chung hàm này làm input gợi ý.)
+// v706 · thêm img + source: hiển thị như app Thịnh hành (tiêu đề tin đầy đủ + thumbnail + nguồn)
+export type GTrendItem = { q: string; traffic: string; news: string[]; img?: string | null; source?: string };
+
+// v705b · Bộ lọc KHUNG GIỜ như app Thịnh hành (4h/24h/48h/tuần): dùng endpoint batchexecute của chính
+// trang trends.google.com (không chính thức, không key). Parse PHÒNG HỜ tối đa — Google đổi format thì
+// trả [] và caller rơi về feed RSS 24h (ổn định). Volume là số thô → format 500K+/2M+ như app.
+const fmtVol = (v: number) => !Number.isFinite(v) || v <= 0 ? "" : v >= 1e6 ? `${Math.round(v / 1e6)}M+` : v >= 1e3 ? `${Math.round(v / 1e3)}K+` : `${v}+`;
+export async function fetchTrendingNow(hours: number): Promise<GTrendItem[]> {
+  try {
+    const h = [4, 24, 48, 168].indexOf(hours) >= 0 ? hours : 24;
+    const inner = JSON.stringify([null, null, "US", 0, "en-US", h, 1]);
+    const body = new URLSearchParams({ "f.req": JSON.stringify([[["i0OFE", inner, null, "generic"]]]) }).toString();
+    const res = await fetch("https://trends.google.com/_/TrendsUi/data/batchexecute?rpcids=i0OFE&hl=en-US", {
+      method: "POST",
+      headers: { "Content-Type": "application/x-www-form-urlencoded;charset=UTF-8", "User-Agent": "Mozilla/5.0 (compatible; FusionOS/1.0)" },
+      body, signal: AbortSignal.timeout(8000),
+    });
+    if (!res.ok) return [];
+    const text = await res.text();
+    const line = text.split("\n").find((l) => l.startsWith('[["wrb.fr"'));
+    if (!line) return [];
+    const outer = JSON.parse(line) as unknown[][];
+    const payloadStr = outer?.[0]?.[2];
+    if (typeof payloadStr !== "string") return [];
+    const payload = JSON.parse(payloadStr) as unknown[];
+    const list = Array.isArray(payload?.[1]) ? (payload[1] as unknown[][]) : [];
+    const out: GTrendItem[] = [];
+    for (const it of list.slice(0, 25)) {
+      const q = typeof it?.[0] === "string" ? (it[0] as string).trim() : "";
+      if (!q) continue;
+      out.push({ q, traffic: fmtVol(Number(it?.[6])), news: [], img: null, source: "" });
+    }
+    return out;
+  } catch { return []; }
+}
+
+export async function fetchGoogleTrends(): Promise<GTrendItem[]> {
+  try {
+    const res = await fetch("https://trends.google.com/trending/rss?geo=US", {
+      headers: { "User-Agent": "Mozilla/5.0 (compatible; FusionOS/1.0)" },
+      signal: AbortSignal.timeout(8000),
+    });
+    if (!res.ok) return [];
+    const xml = await res.text();
+    const unc = (s: string) => s.replace(/<!\[CDATA\[|\]\]>/g, "").replace(/&amp;/g, "&").trim();
+    const out: GTrendItem[] = [];
+    const items = xml.split("<item>").slice(1, 21);
+    for (const it of items) {
+      const tag = (t: string) => { const m = it.match(new RegExp("<" + t + ">([\\s\\S]*?)</" + t + ">")); return m ? unc(m[1]) : ""; };
+      const news: string[] = [];
+      const re = /<ht:news_item_title>([\s\S]*?)<\/ht:news_item_title>/g;
+      for (let m = re.exec(it); m && news.length < 2; m = re.exec(it)) news.push(unc(m[1]));
+      const q = tag("title");
+      // v706 · ht:picture = thumbnail của trend, ht:news_item_source = nguồn tin đầu tiên (như app)
+      if (q) out.push({ q, traffic: tag("ht:approx_traffic"), news, img: tag("ht:picture") || null, source: tag("ht:news_item_source") });
+    }
+    return out;
+  } catch { return []; }
+}
+
 export async function generateDailyBrief(events?: GiftEvent[]): Promise<DailyBrief> {
   const date = todayUTC();
   const evs = (events ?? upcomingGiftEvents()).filter((e) => e.phase !== "radar").slice(0, 5);
   const model = BRIEF_MODEL();
+  const gTrends = await fetchGoogleTrends();
 
   const system =
     "You are a trend researcher for a US print-on-demand (POD) personalized-gifts business. " +
@@ -63,9 +129,13 @@ export async function generateDailyBrief(events?: GiftEvent[]): Promise<DailyBri
     `Today is ${date}. Research what is trending RIGHT NOW (this week) in: personalized gifts, Etsy searches, ` +
     `TikTok/Pinterest gift & home aesthetics, parenting/pet-owner communities, and seasonal shopping behavior in the US.\n\n` +
     `Return JSON exactly in this shape:\n` +
-    `{"trends":[{"title":"short trend name","what":"1-2 sentences: what it is & where it's trending","products":["which of OUR catalog products fit"],"ideas":["3-4 CONCRETE design concepts we can produce: describe the visual + the text/slogan on it + the personalization (name/photo/date)"],"keywords":["4-8 search terms buyers type"]}],` +
+    `{"trends":[{"title":"short trend name","what":"1-2 sentences: what it is & where it's trending","source":"google for items taken from the Google Trends list below, else ai","volume":"approx search volume like 500K+ (only for google items, else empty)","products":["which of OUR catalog products fit"],"ideas":["3-4 CONCRETE design concepts we can produce: describe the visual + the text/slogan on it + the personalization (name/photo/date)"],"keywords":["4-8 search terms buyers type"]}],` +
     `"eventIdeas":[{"event":"event name from the list below","ideas":["3 concrete design concepts tailored to that event using OUR products"]}]}\n\n` +
     `Give 5-6 trends, ordered by sales potential for us.\n` +
+    (gTrends.length
+      ? `REAL Google Trends "Trending now" (US, last 24h) at this moment:\n` +
+        gTrends.map((g) => `- ${g.q}${g.traffic ? ` (${g.traffic} searches)` : ""}${g.news.length ? ` — news: ${g.news.join(" · ")}` : ""}`).join("\n") +
+        `\nFrom this list include ONLY entries we can ethically and legally exploit for personalized gifts (a viral animal/meme, a color/aesthetic, a seasonal shopping behavior...). SKIP sports games/teams, politics, deaths, tragedies, and anything requiring a real person's or brand's name. It is fine if only 0-2 items qualify — fill the rest with your own researched trends.\n\n` : "") +
     `Upcoming gift events to cover in eventIdeas (use these exact names):\n` +
     evs.map((e) => `- ${e.name} (${e.date}, ${e.daysLeft} days left) — angle: ${e.angle}`).join("\n");
 
@@ -80,6 +150,8 @@ export async function generateDailyBrief(events?: GiftEvent[]): Promise<DailyBri
     trends: (Array.isArray(j?.trends) ? j.trends : []).slice(0, 7).map((t) => ({
       title: String(t?.title ?? "").slice(0, 120),
       what: String(t?.what ?? "").slice(0, 400),
+      source: String(t?.source ?? "") === "google" ? "google" : "ai",
+      volume: String(t?.volume ?? "").slice(0, 20),
       products: clean(t?.products), ideas: clean(t?.ideas), keywords: clean(t?.keywords),
     })).filter((t) => t.title && t.ideas.length),
     eventIdeas: (Array.isArray(j?.eventIdeas) ? j.eventIdeas : []).slice(0, 6).map((e) => ({

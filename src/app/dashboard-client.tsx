@@ -19,7 +19,7 @@ type Kpi = { orders: number; revenue: number; prevOrders: number | null; prevRev
 
 // v696 · Daily Brief — bản tin sự kiện + trending POD cho MỌI role (seller là chính).
 type BriefEvent = { name: string; date: string; daysLeft: number; tier: string; phase: "radar" | "design" | "ads" | "lastcall"; angle: string };
-type BriefTrend = { title: string; what: string; products: string[]; ideas: string[]; keywords: string[] };
+type BriefTrend = { title: string; what: string; source?: string; volume?: string; products: string[]; ideas: string[]; keywords: string[] };
 type Brief = { date: string; trends: BriefTrend[]; eventIdeas: { event: string; ideas: string[] }[] } | null;
 const PHASE_UI: Record<BriefEvent["phase"], { label: string; color: string }> = {
   radar: { label: "On radar", color: "#8A91A0" },
@@ -101,6 +101,19 @@ export default function DashboardClient({ canDesigns, canOrders, canVideos, isAd
     if (f) p.set("from", f); if (t) p.set("to", t);
     fetch(`/api/dashboard/leaderboard?${p}`).then((r) => r.json()).then((j) => { if (j.ok) setLb(j); }).catch(() => { /* khối phụ */ });
   }, [range, f, t, ready]);
+
+  // v705 · Google Trends "Trending now" NGUYÊN BẢN — bộ chọn khung giờ RIÊNG (4h/24h/48h/7d, mặc định 24h),
+  // seller tự lướt tự chọn trend để bán. Độc lập hoàn toàn với DateRangePicker của Dashboard.
+  const [gtHours, setGtHours] = useState<number>(24);
+  const [gt, setGt] = useState<{ items: { q: string; traffic: string; news: string[]; img?: string | null; source?: string }[]; fallback?: boolean } | null>(null);
+  const [gtBusy, setGtBusy] = useState(false);
+  useEffect(() => {
+    setGtBusy(true);
+    fetch(`/api/dashboard/trending?hours=${gtHours}`).then((r) => r.json())
+      .then((j) => { if (j.ok) setGt({ items: j.items ?? [], fallback: j.fallback }); })
+      .catch(() => { /* khối phụ */ })
+      .finally(() => setGtBusy(false));
+  }, [gtHours]);
 
   const regenBrief = async () => {
     setBriefBusy(true);
@@ -288,7 +301,7 @@ export default function DashboardClient({ canDesigns, canOrders, canVideos, isAd
                     <div style={{ fontSize: 11.5, color: "var(--muted)", lineHeight: 1.45 }}>{e.angle}</div>
                     {ideas.length > 0 && (
                       <div style={{ marginTop: 6, borderTop: "1px dashed var(--line)", paddingTop: 6 }}>
-                        {ideas.slice(0, 3).map((i, k) => <div key={k} style={{ fontSize: 11.5, lineHeight: 1.45, padding: "1.5px 0" }}>💡 {i}</div>)}
+                        {ideas.slice(0, 3).map((i, k) => <div key={k} style={{ fontSize: 11.5, lineHeight: 1.45, padding: "1.5px 0 1.5px 8px", borderLeft: "2px solid var(--line)" }}>{i}</div>)}
                       </div>
                     )}
                   </div>
@@ -297,20 +310,62 @@ export default function DashboardClient({ canDesigns, canOrders, canVideos, isAd
             </div>
           )}
 
+          {/* v705 · GOOGLE TRENDS "Trending now" NGUYÊN BẢN — seller tự chọn lọc; selector giờ riêng */}
+          {gt && gt.items.length > 0 && (
+            <div style={{ border: "1px solid var(--line)", borderRadius: 12, padding: "12px 14px", background: "#fff", marginBottom: 14 }}>
+              <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", flexWrap: "wrap", gap: 8, marginBottom: 8 }}>
+                <div style={{ fontWeight: 800, fontSize: 13 }}>Google Trends <span style={{ color: "var(--muted)", fontWeight: 500, fontSize: 11.5 }}>· Trending now · US{gt.fallback ? " · (this window unavailable — showing ~24h)" : ""}</span></div>
+                <div style={{ display: "flex", alignItems: "center", gap: 4 }}>
+                  {([[4, "4h"], [24, "24h"], [48, "48h"], [168, "7d"]] as [number, string][]).map(([h, l]) => (
+                    <button key={h} onClick={() => setGtHours(h)} disabled={gtBusy}
+                      style={{ fontSize: 11, fontWeight: 700, padding: "3px 10px", borderRadius: 999, cursor: "pointer", border: "1px solid " + (gtHours === h ? "#3E7BD6" : "var(--line)"), background: gtHours === h ? "#3E7BD6" : "#fff", color: gtHours === h ? "#fff" : "var(--muted)" }}>{l}</button>
+                  ))}
+                  <a href="https://trends.google.com/trending?geo=US" target="_blank" rel="noreferrer" style={{ fontSize: 11, color: "#3E7BD6", marginLeft: 6, textDecoration: "none", fontWeight: 600 }}>Open ↗</a>
+                </div>
+              </div>
+              {/* v706 · card như app Thịnh hành: query + volume, TIÊU ĐỀ TIN đầy đủ (2 dòng) + nguồn + ẢNH */}
+              <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(310px, 1fr))", gap: 8, opacity: gtBusy ? 0.5 : 1 }}>
+                {gt.items.map((x, i) => (
+                  <a key={i} href={`https://trends.google.com/trends/explore?q=${encodeURIComponent(x.q)}&geo=US`} target="_blank" rel="noreferrer"
+                    style={{ display: "flex", alignItems: "center", gap: 10, padding: "8px 10px", borderRadius: 10, border: "1px solid var(--line)", textDecoration: "none", color: "inherit", background: "#fff" }}>
+                    <span style={{ fontSize: 11, fontWeight: 700, color: "var(--faint)", width: 18, flexShrink: 0, textAlign: "right" }}>{i + 1}</span>
+                    <div style={{ flex: 1, minWidth: 0 }}>
+                      <div style={{ fontSize: 13, fontWeight: 800, textTransform: "capitalize", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                        {x.q}{x.traffic && <span style={{ fontSize: 10.5, fontWeight: 700, color: "#2FA36B", marginLeft: 7 }}>{x.traffic} searches</span>}
+                      </div>
+                      {x.news[0] && (
+                        <div style={{ fontSize: 11.5, color: "var(--muted)", lineHeight: 1.4, marginTop: 2, display: "-webkit-box", WebkitLineClamp: 2, WebkitBoxOrient: "vertical" as const, overflow: "hidden" }}>{x.news[0]}</div>
+                      )}
+                      {x.source && <div style={{ fontSize: 10.5, color: "var(--faint)", marginTop: 2 }}>{x.source}</div>}
+                    </div>
+                    {x.img && (
+                      // eslint-disable-next-line @next/next/no-img-element
+                      <img src={x.img} alt="" style={{ width: 56, height: 56, borderRadius: 10, objectFit: "cover", flexShrink: 0 }} />
+                    )}
+                  </a>
+                ))}
+              </div>
+            </div>
+          )}
+
           {/* Trending — AI sinh hàng ngày, mỗi trend kèm ý tưởng thiết kế bám danh mục sản phẩm */}
           {brief.brief ? (
             <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(320px, 1fr))", gap: 10 }}>
               {brief.brief.trends.map((tt, i) => (
                 <div key={i} style={{ border: "1px solid var(--line)", borderRadius: 12, padding: "12px 14px", background: "#fff" }}>
-                  <div style={{ fontWeight: 800, fontSize: 13, marginBottom: 4 }}>🔥 {tt.title}</div>
+                  <div style={{ fontWeight: 800, fontSize: 13, marginBottom: 4 }}>
+                    {tt.title}
+                    {/* v704 · trend lấy từ Google Trends thật → chip nguồn + volume (không emoji) */}
+                    {tt.source === "google" && <span style={{ marginLeft: 7, fontSize: 9.5, fontWeight: 700, color: "#3E7BD6", border: "1px solid rgba(62,123,214,.45)", borderRadius: 999, padding: "1px 7px", verticalAlign: "middle", whiteSpace: "nowrap" }}>Google Trends{tt.volume ? ` · ${tt.volume}` : ""}</span>}
+                  </div>
                   <div style={{ fontSize: 12, color: "var(--muted)", lineHeight: 1.5, marginBottom: 6 }}>{tt.what}</div>
                   {tt.products.length > 0 && (
                     <div style={{ display: "flex", flexWrap: "wrap", gap: 4, marginBottom: 6 }}>
                       {tt.products.map((p, k) => <span key={k} style={{ fontSize: 10.5, fontWeight: 600, border: "1px solid var(--line)", borderRadius: 999, padding: "1px 8px", color: "var(--muted)" }}>{p}</span>)}
                     </div>
                   )}
-                  {tt.ideas.map((idea, k) => <div key={k} style={{ fontSize: 12, lineHeight: 1.5, padding: "2px 0" }}>💡 {idea}</div>)}
-                  {tt.keywords.length > 0 && <div style={{ fontSize: 11, color: "var(--faint)", marginTop: 6 }}>🔎 {tt.keywords.join(" · ")}</div>}
+                  {tt.ideas.map((idea, k) => <div key={k} style={{ fontSize: 12, lineHeight: 1.5, padding: "2px 0 2px 8px", borderLeft: "2px solid var(--line)", marginBottom: 2 }}>{idea}</div>)}
+                  {tt.keywords.length > 0 && <div style={{ fontSize: 11, color: "var(--faint)", marginTop: 6 }}>Keywords: {tt.keywords.join(" · ")}</div>}
                 </div>
               ))}
             </div>
