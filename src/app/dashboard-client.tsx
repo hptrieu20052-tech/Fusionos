@@ -28,6 +28,25 @@ const PHASE_UI: Record<BriefEvent["phase"], { label: string; color: string }> = 
   lastcall: { label: "Last call", color: "#DB6B5E" },
 };
 
+// v698 · Team Leaderboard — xếp hạng toàn công ty 3 bộ phận, ai cũng thấy mình đứng đâu.
+// v699 · bỏ emoji (user chốt: icon đơn giản, chuyên nghiệp) — top 3 là huy hiệu tròn vàng/bạc/đồng,
+//        có avatar user (users.avatar_key, thiếu thì vòng tròn 2 chữ cái tên).
+type LbRow = { id: string; name: string; avatar: string | null; orders: number; items: number; designs: number; videos: number; sales: number; revenue: number };
+type Lb = { showMoney: boolean; showStats?: boolean; me: string; sellers: LbRow[]; designers: LbRow[]; creators: LbRow[] };
+const RANK_BG = ["#D4A039", "#9AA3AF", "#BC7E50"]; // vàng · bạc · đồng
+const AV_BG = ["#3E7BD6", "#2FA36B", "#E0913C", "#7C3AED", "#DB6B5E", "#4F9E93"];
+const initialsOf = (name: string) => {
+  const w = name.trim().split(/\s+/).filter(Boolean);
+  // Tên VN: chữ cái của 2 từ CUỐI (Hồ Phước Triều → PT) — thiếu thì fallback "?"
+  return (w.length >= 2 ? w[w.length - 2][0] + w[w.length - 1][0] : w[0]?.slice(0, 2) ?? "?").toUpperCase();
+};
+const avColor = (name: string) => { let h = 0; for (let i = 0; i < name.length; i++) h = (h * 31 + name.charCodeAt(i)) | 0; return AV_BG[Math.abs(h) % AV_BG.length]; };
+const IconTrophy = () => (
+  <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" style={{ verticalAlign: "-2px", marginRight: 6 }}>
+    <path d="M8 21h8M12 17v4M7 4h10v4a5 5 0 0 1-10 0V4Z" /><path d="M7 6H4a2 2 0 0 0 2 4h1M17 6h3a2 2 0 0 1-2 4h-1" />
+  </svg>
+);
+
 export default function DashboardClient({ canDesigns, canOrders, canVideos, isAdmin }: { canDesigns: boolean; canOrders: boolean; canVideos?: boolean; isAdmin: boolean }) {
   const { t: tr } = useLang();
   const [dr, setDr] = useState<RangeValue>({ range: "30d" });
@@ -63,6 +82,15 @@ export default function DashboardClient({ canDesigns, canOrders, canVideos, isAd
   useEffect(() => {
     fetch("/api/dashboard/brief").then((r) => r.json()).then((j) => { if (j.ok) setBrief({ events: j.events ?? [], brief: j.brief ?? null }); }).catch(() => { /* khối phụ */ });
   }, []);
+  // v698 · Leaderboard — ăn theo range picker của Dashboard, mọi role đều xem được.
+  const [lb, setLb] = useState<Lb | null>(null);
+  useEffect(() => {
+    if (!ready) return;
+    const p = new URLSearchParams({ range });
+    if (f) p.set("from", f); if (t) p.set("to", t);
+    fetch(`/api/dashboard/leaderboard?${p}`).then((r) => r.json()).then((j) => { if (j.ok) setLb(j); }).catch(() => { /* khối phụ */ });
+  }, [range, f, t, ready]);
+
   const regenBrief = async () => {
     setBriefBusy(true);
     try {
@@ -246,6 +274,65 @@ export default function DashboardClient({ canDesigns, canOrders, canVideos, isAd
           ) : (
             <div style={{ fontSize: 12.5, color: "var(--muted)" }}>Today&apos;s trend brief hasn&apos;t been generated yet — it runs automatically each day{isAdmin ? ", or click “↻ Refresh trends”." : "."}</div>
           )}
+        </div>
+      )}
+
+      {/* v698 · TEAM LEADERBOARD — 3 bảng đua: Seller / Designer / Creator. Toàn công ty, mọi role
+          thấy thứ hạng + số lượng; cột $ chỉ admin. Dòng của CHÍNH MÌNH tô sáng + chip YOU. */}
+      {lb && (lb.sellers.length + lb.designers.length + lb.creators.length > 0) && (
+        <div style={{ padding: 18, marginBottom: 14, borderRadius: 18, background: "linear-gradient(135deg,#0E2248 0%,#17315E 55%,#1B3F74 100%)", border: "1px solid #2A4A85", boxShadow: "0 6px 24px rgba(14,34,72,.28)" }}>
+          {/* v700 · style "game leaderboard" theo mẫu user gửi, tông xanh navy FUSION */}
+          <div style={{ textAlign: "center", marginBottom: 14 }}>
+            <span style={{ display: "inline-flex", alignItems: "center", background: "linear-gradient(135deg,#2F6BD8,#5A95EE)", color: "#fff", fontWeight: 800, fontSize: 14, letterSpacing: 2.5, textTransform: "uppercase", borderRadius: 999, padding: "7px 28px", boxShadow: "0 3px 12px rgba(47,107,216,.5)" }}><IconTrophy />Leaderboard</span>
+            <div style={{ color: "#9CC2FF", fontSize: 11.5, marginTop: 7 }}>Where do you rank this period?</div>
+          </div>
+          <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(290px, 1fr))", gap: 10 }}>
+            {([
+              { title: "Sellers", color: "#3FBF86", rows: lb.sellers, prim: (x: LbRow) => x.orders, primLabel: (x: LbRow) => `${x.orders.toLocaleString()} orders`, sub: (x: LbRow) => `${x.items.toLocaleString()} items` },
+              { title: "Designers", color: "#A78BFA", rows: lb.designers, prim: (x: LbRow) => x.designs, primLabel: (x: LbRow) => `${x.designs.toLocaleString()} designs`, sub: (x: LbRow) => `${x.sales.toLocaleString()} sales` },
+              { title: "Creators", color: "#F0A75A", rows: lb.creators, prim: (x: LbRow) => x.designs + x.videos, primLabel: (x: LbRow) => `${(x.designs + x.videos).toLocaleString()} works`, sub: (x: LbRow) => `${x.videos.toLocaleString()} vids · ${x.sales.toLocaleString()} sales` },
+            ] as const).map((board) => {
+              if (!board.rows.length) return null;
+              const max = Math.max(...board.rows.map(board.prim), 1);
+              const myIdx = board.rows.findIndex((x) => x.id === lb.me);
+              const shown: { row: LbRow; rank: number }[] = board.rows.slice(0, 10).map((row, i) => ({ row, rank: i }));
+              const myBeyond = myIdx >= 10 ? { row: board.rows[myIdx], rank: myIdx } : null;
+              return (
+                <div key={board.title} style={{ border: "1px solid rgba(255,255,255,.10)", borderRadius: 14, padding: "12px 12px", background: "rgba(255,255,255,.05)", borderTop: `3px solid ${board.color}` }}>
+                  <div style={{ fontWeight: 800, fontSize: 13, marginBottom: 8, color: board.color, letterSpacing: 0.5 }}>{board.title}</div>
+                  {[...shown, ...(myBeyond ? [myBeyond] : [])].map(({ row, rank }) => {
+                    const isMe = row.id === lb.me;
+                    return (
+                      <div key={row.id} style={{ padding: "6px 8px", borderRadius: 12, marginBottom: 4, background: isMe ? "rgba(90,160,255,.22)" : "rgba(255,255,255,.06)", border: isMe ? "1px solid #5AA0FF" : "1px solid rgba(255,255,255,.07)" }}>
+                        {myBeyond && rank === myBeyond.rank && <div style={{ textAlign: "center", color: "rgba(255,255,255,.45)", fontSize: 10, lineHeight: "8px" }}>⋯</div>}
+                        <div style={{ display: "flex", alignItems: "center", gap: 7 }}>
+                          <span style={{ width: 21, height: 21, borderRadius: 999, flexShrink: 0, display: "inline-flex", alignItems: "center", justifyContent: "center", fontSize: 10, fontWeight: 800, color: rank < 3 ? "#fff" : "#9CC2FF", background: rank < 3 ? RANK_BG[rank] : "transparent", border: rank < 3 ? "none" : "1px solid rgba(255,255,255,.25)", boxShadow: rank < 3 ? "0 0 0 2px rgba(255,255,255,.22)" : "none" }}>{rank + 1}</span>
+                          {row.avatar
+                            // eslint-disable-next-line @next/next/no-img-element
+                            ? <img src={row.avatar} alt="" style={{ width: 22, height: 22, borderRadius: 999, objectFit: "cover", flexShrink: 0, border: "1.5px solid rgba(255,255,255,.8)" }} />
+                            : <span style={{ width: 22, height: 22, borderRadius: 999, flexShrink: 0, display: "inline-flex", alignItems: "center", justifyContent: "center", fontSize: 9, fontWeight: 800, color: "#fff", background: avColor(row.name || "?"), boxShadow: "0 0 0 1.5px rgba(255,255,255,.55)" }}>{initialsOf(row.name || "?")}</span>}
+                          <span style={{ fontWeight: isMe ? 800 : 600, fontSize: 12.5, color: "#fff", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", flex: 1 }}>
+                            {row.name || "(No name)"}{isMe && <span style={{ marginLeft: 6, fontSize: 9.5, fontWeight: 800, color: "#fff", background: "#3E7BD6", borderRadius: 999, padding: "1px 6px", verticalAlign: "middle" }}>YOU</span>}
+                          </span>
+                          {/* v699 · nhân viên chỉ thấy THỨ HẠNG — số liệu (kể cả thanh so sánh) chỉ admin */}
+                          {lb.showStats && <span style={{ fontWeight: 800, fontSize: 12.5, color: "#8FD0FF", whiteSpace: "nowrap" }}>{board.primLabel(row)}</span>}
+                        </div>
+                        {lb.showStats && (
+                        <div style={{ display: "flex", alignItems: "center", gap: 7, marginTop: 3 }}>
+                          <span style={{ width: 24, flexShrink: 0 }} />
+                          <div style={{ flex: 1, height: 5, borderRadius: 999, background: "rgba(255,255,255,.14)", overflow: "hidden" }}>
+                            <div style={{ width: `${Math.max(2, Math.round((board.prim(row) / max) * 100))}%`, height: "100%", borderRadius: 999, background: board.color, opacity: isMe ? 1 : 0.8 }} />
+                          </div>
+                          <span style={{ fontSize: 10.5, color: "rgba(255,255,255,.55)", whiteSpace: "nowrap" }}>{board.sub(row)}{lb.showMoney ? ` · ${money(row.revenue)}` : ""}</span>
+                        </div>
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
+              );
+            })}
+          </div>
         </div>
       )}
 
