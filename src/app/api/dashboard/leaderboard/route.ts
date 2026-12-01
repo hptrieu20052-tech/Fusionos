@@ -102,8 +102,14 @@ export async function GET(req: NextRequest) {
     const allRows = Array.from(designers.values()).concat(Array.from(creators.values()), Array.from(sellers.values()));
     const ids = Array.from(new Set(allRows.map((x) => x.id)));
     if (ids.length) {
-      const names = await db.execute(sql`SELECT id, full_name, avatar_key FROM users WHERE id IN (${sql.join(ids.map((x) => sql`${x}::uuid`), sql`, `)})`);
-      for (const n of names.rows as { id: string; full_name: string; avatar_key: string | null }[]) {
+      const names = await db.execute(sql`SELECT id, full_name, avatar_key, status FROM users WHERE id IN (${sql.join(ids.map((x) => sql`${x}::uuid`), sql`, `)})`);
+      for (const n of names.rows as { id: string; full_name: string; avatar_key: string | null; status: string }[]) {
+        // v701b · user chốt: KHÔNG show tài khoản đã nghỉ/khoá (leave/disabled) trên leaderboard.
+        // Xoá SAU khi gom số nên hạng của người còn lại tự dồn lên liền mạch (client đánh hạng theo index).
+        if (n.status === "leave" || n.status === "disabled") {
+          sellers.delete(n.id); designers.delete(n.id); creators.delete(n.id);
+          continue;
+        }
         for (const m of [sellers, designers, creators]) {
           const x = m.get(n.id);
           if (x) { if (!x.name) x.name = n.full_name; x.avatar = fileUrl(n.avatar_key); }

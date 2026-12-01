@@ -46,6 +46,17 @@ const IconTrophy = () => (
     <path d="M8 21h8M12 17v4M7 4h10v4a5 5 0 0 1-10 0V4Z" /><path d="M7 6H4a2 2 0 0 0 2 4h1M17 6h3a2 2 0 0 1-2 4h-1" />
   </svg>
 );
+// v701b · HUÂN CHƯƠNG cho top 1-2-3 (user chốt thay vòng tròn số): ruy băng xanh FUSION + đĩa vàng/bạc/đồng.
+const IconMedal = ({ n, disc }: { n: number; disc: string }) => (
+  <svg width="22" height="27" viewBox="0 0 22 27" style={{ flexShrink: 0 }}>
+    <path d="M6.5 14 4 25l7-3.2 7 3.2-2.5-11" fill="#2F6BD8" />
+    <path d="M8.6 14.8 7 21.8l4-1.8 4 1.8-1.6-7" fill="#5A95EE" />
+    <circle cx="11" cy="9" r="8.2" fill={disc} />
+    <circle cx="11" cy="9" r="8.2" fill="none" stroke="rgba(255,255,255,.55)" strokeWidth="1.4" />
+    <circle cx="11" cy="9" r="5.6" fill="none" stroke="rgba(0,0,0,.18)" strokeWidth="1" />
+    <text x="11" y="12.4" textAnchor="middle" fontSize="9.5" fontWeight="800" fill="#fff">{n}</text>
+  </svg>
+);
 
 export default function DashboardClient({ canDesigns, canOrders, canVideos, isAdmin }: { canDesigns: boolean; canOrders: boolean; canVideos?: boolean; isAdmin: boolean }) {
   const { t: tr } = useLang();
@@ -187,36 +198,6 @@ export default function DashboardClient({ canDesigns, canOrders, canVideos, isAd
         </div>
       )}
 
-      {/* v687 · By channel — bảng tổng theo SÀN · v690 chỉ admin thấy */}
-      {isAdmin && chans && chans.length > 0 && (
-        <div className="panel" style={{ padding: 16, marginBottom: 14 }}>
-          <div style={{ fontWeight: 800, fontSize: 14.5, marginBottom: 10 }}>By channel</div>
-          <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(215px, 1fr))", gap: 10 }}>
-            {chans.map((c) => (
-              <div key={c.platform} style={{ border: "1px solid var(--line)", borderRadius: 12, padding: "12px 14px", background: "#fff" }}>
-                <div style={{ display: "flex", alignItems: "center", gap: 7, fontWeight: 800, fontSize: 13, marginBottom: 8 }}>
-                  <span style={{ width: 9, height: 9, borderRadius: 999, background: CH_COLOR[c.platform] ?? "#5A6272", display: "inline-block" }} />
-                  {CH_NAME[c.platform] ?? c.platform}
-                </div>
-                {([
-                  ["Orders", c.orders.toLocaleString()],
-                  ["Revenue", money(c.revenue)],
-                  ["New listings", c.newListings == null ? "—" : c.newListings.toLocaleString()],
-                  ["Fulfilled", c.fulfilled.toLocaleString()],
-                ] as [string, string][]).map(([l, v]) => (
-                  <div key={l} style={{ display: "flex", justifyContent: "space-between", fontSize: 12.5, padding: "2.5px 0" }}>
-                    <span style={{ color: "var(--muted)" }}>{l}</span><span style={{ fontWeight: 700 }}>{v}</span>
-                  </div>
-                ))}
-                {/* v690 · live = có đơn 7 ngày gần nhất (đúng badge LIVE trang Stores) — tính thời gian thực */}
-                <div style={{ fontSize: 11.5, color: "var(--muted)", marginTop: 6 }}>
-                  Shops: <b style={{ color: (c.shopsLive ?? 0) > 0 ? "var(--green)" : "var(--muted)" }}>{c.shopsLive ?? 0} live</b> / {c.shops}
-                </div>
-              </div>
-            ))}
-          </div>
-        </div>
-      )}
       </>}
 
       {/* v696 · DAILY BRIEF — sự kiện quà tặng sắp tới + trend POD kèm Ý TƯỞNG THIẾT KẾ cụ thể.
@@ -295,8 +276,9 @@ export default function DashboardClient({ canDesigns, canOrders, canVideos, isAd
               if (!board.rows.length) return null;
               const max = Math.max(...board.rows.map(board.prim), 1);
               const myIdx = board.rows.findIndex((x) => x.id === lb.me);
-              const shown: { row: LbRow; rank: number }[] = board.rows.slice(0, 10).map((row, i) => ({ row, rank: i }));
-              const myBeyond = myIdx >= 10 ? { row: board.rows[myIdx], rank: myIdx } : null;
+              // v701 · user chốt GỌN: chỉ TOP 3 + dòng YOU kèm hạng thật (ngoài top 3 → hiện dưới dấu ⋯)
+              const shown: { row: LbRow; rank: number }[] = board.rows.slice(0, 3).map((row, i) => ({ row, rank: i }));
+              const myBeyond = myIdx >= 3 ? { row: board.rows[myIdx], rank: myIdx } : null;
               return (
                 <div key={board.title} style={{ border: "1px solid rgba(255,255,255,.10)", borderRadius: 14, padding: "12px 12px", background: "rgba(255,255,255,.05)", borderTop: `3px solid ${board.color}` }}>
                   <div style={{ fontWeight: 800, fontSize: 13, marginBottom: 8, color: board.color, letterSpacing: 0.5 }}>{board.title}</div>
@@ -306,7 +288,9 @@ export default function DashboardClient({ canDesigns, canOrders, canVideos, isAd
                       <div key={row.id} style={{ padding: "6px 8px", borderRadius: 12, marginBottom: 4, background: isMe ? "rgba(90,160,255,.22)" : "rgba(255,255,255,.06)", border: isMe ? "1px solid #5AA0FF" : "1px solid rgba(255,255,255,.07)" }}>
                         {myBeyond && rank === myBeyond.rank && <div style={{ textAlign: "center", color: "rgba(255,255,255,.45)", fontSize: 10, lineHeight: "8px" }}>⋯</div>}
                         <div style={{ display: "flex", alignItems: "center", gap: 7 }}>
-                          <span style={{ width: 21, height: 21, borderRadius: 999, flexShrink: 0, display: "inline-flex", alignItems: "center", justifyContent: "center", fontSize: 10, fontWeight: 800, color: rank < 3 ? "#fff" : "#9CC2FF", background: rank < 3 ? RANK_BG[rank] : "transparent", border: rank < 3 ? "none" : "1px solid rgba(255,255,255,.25)", boxShadow: rank < 3 ? "0 0 0 2px rgba(255,255,255,.22)" : "none" }}>{rank + 1}</span>
+                          {rank < 3
+                            ? <IconMedal n={rank + 1} disc={RANK_BG[rank]} />
+                            : <span style={{ width: 21, height: 21, borderRadius: 999, flexShrink: 0, display: "inline-flex", alignItems: "center", justifyContent: "center", fontSize: 10, fontWeight: 800, color: "#9CC2FF", border: "1px solid rgba(255,255,255,.25)" }}>{rank + 1}</span>}
                           {row.avatar
                             // eslint-disable-next-line @next/next/no-img-element
                             ? <img src={row.avatar} alt="" style={{ width: 22, height: 22, borderRadius: 999, objectFit: "cover", flexShrink: 0, border: "1.5px solid rgba(255,255,255,.8)" }} />
@@ -332,6 +316,37 @@ export default function DashboardClient({ canDesigns, canOrders, canVideos, isAd
                 </div>
               );
             })}
+          </div>
+        </div>
+      )}
+
+      {/* v687 · By channel — bảng tổng theo SÀN · v690 chỉ admin thấy · v701b user chốt: nằm DƯỚI Leaderboard */}
+      {isAdmin && chans && chans.length > 0 && (
+        <div className="panel" style={{ padding: 16, marginBottom: 14 }}>
+          <div style={{ fontWeight: 800, fontSize: 14.5, marginBottom: 10 }}>By channel</div>
+          <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(215px, 1fr))", gap: 10 }}>
+            {chans.map((c) => (
+              <div key={c.platform} style={{ border: "1px solid var(--line)", borderRadius: 12, padding: "12px 14px", background: "#fff" }}>
+                <div style={{ display: "flex", alignItems: "center", gap: 7, fontWeight: 800, fontSize: 13, marginBottom: 8 }}>
+                  <span style={{ width: 9, height: 9, borderRadius: 999, background: CH_COLOR[c.platform] ?? "#5A6272", display: "inline-block" }} />
+                  {CH_NAME[c.platform] ?? c.platform}
+                </div>
+                {([
+                  ["Orders", c.orders.toLocaleString()],
+                  ["Revenue", money(c.revenue)],
+                  ["New listings", c.newListings == null ? "—" : c.newListings.toLocaleString()],
+                  ["Fulfilled", c.fulfilled.toLocaleString()],
+                ] as [string, string][]).map(([l, v]) => (
+                  <div key={l} style={{ display: "flex", justifyContent: "space-between", fontSize: 12.5, padding: "2.5px 0" }}>
+                    <span style={{ color: "var(--muted)" }}>{l}</span><span style={{ fontWeight: 700 }}>{v}</span>
+                  </div>
+                ))}
+                {/* v690 · live = có đơn 7 ngày gần nhất (đúng badge LIVE trang Stores) — tính thời gian thực */}
+                <div style={{ fontSize: 11.5, color: "var(--muted)", marginTop: 6 }}>
+                  Shops: <b style={{ color: (c.shopsLive ?? 0) > 0 ? "var(--green)" : "var(--muted)" }}>{c.shopsLive ?? 0} live</b> / {c.shops}
+                </div>
+              </div>
+            ))}
           </div>
         </div>
       )}
