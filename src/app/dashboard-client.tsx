@@ -1,6 +1,6 @@
 "use client";
 import Link from "next/link";
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import DateRangePicker, { RangeValue } from "@/components/date-range";
 import { useLang } from "@/components/lang-provider";
 import TeamReport from "@/components/team-report";
@@ -45,6 +45,10 @@ const IconTrophy = () => (
   <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" style={{ verticalAlign: "-2px", marginRight: 6 }}>
     <path d="M8 21h8M12 17v4M7 4h10v4a5 5 0 0 1-10 0V4Z" /><path d="M7 6H4a2 2 0 0 0 2 4h1M17 6h3a2 2 0 0 1-2 4h-1" />
   </svg>
+);
+// v711 · icon mũi tên trend (header Google Trends)
+const IconTrendUp = () => (
+  <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round"><polyline points="3 17 9 11 13 15 21 7" /><polyline points="15 7 21 7 21 13" /></svg>
 );
 // v701b · HUÂN CHƯƠNG cho top 1-2-3 (user chốt thay vòng tròn số): ruy băng xanh FUSION + đĩa vàng/bạc/đồng.
 const IconMedal = ({ n, disc }: { n: number; disc: string }) => (
@@ -107,13 +111,23 @@ export default function DashboardClient({ canDesigns, canOrders, canVideos, isAd
   const [gtHours, setGtHours] = useState<number>(24);
   const [gt, setGt] = useState<{ items: { q: string; traffic: string; news: string[]; img?: string | null; source?: string }[]; fallback?: boolean } | null>(null);
   const [gtBusy, setGtBusy] = useState(false);
-  useEffect(() => {
-    setGtBusy(true);
+  const [gtAt, setGtAt] = useState(""); // giờ cập nhật gần nhất — hiện cạnh tiêu đề
+  const loadGt = useCallback((silent = false) => {
+    if (!silent) setGtBusy(true);
     fetch(`/api/dashboard/trending?hours=${gtHours}`).then((r) => r.json())
-      .then((j) => { if (j.ok) setGt({ items: j.items ?? [], fallback: j.fallback }); })
+      .then((j) => { if (j.ok) { setGt({ items: j.items ?? [], fallback: j.fallback }); setGtAt(new Date().toTimeString().slice(0, 5)); } })
       .catch(() => { /* khối phụ */ })
-      .finally(() => setGtBusy(false));
+      .finally(() => { if (!silent) setGtBusy(false); });
   }, [gtHours]);
+  useEffect(() => { loadGt(); }, [loadGt]);
+  // v709 · TỰ UPDATE: 10 phút/lần khi đang mở trang (refresh ngầm, không nháy loading) + kéo lại
+  // ngay khi quay về tab — treo dashboard cả ngày list vẫn tươi theo Google.
+  useEffect(() => {
+    const iv = setInterval(() => loadGt(true), 10 * 60 * 1000);
+    const onVis = () => { if (document.visibilityState === "visible") loadGt(true); };
+    document.addEventListener("visibilitychange", onVis);
+    return () => { clearInterval(iv); document.removeEventListener("visibilitychange", onVis); };
+  }, [loadGt]);
 
   const regenBrief = async () => {
     setBriefBusy(true);
@@ -137,6 +151,9 @@ export default function DashboardClient({ canDesigns, canOrders, canVideos, isAd
 
   return (
     <>
+      {/* v711 · keyframes cho chấm LIVE + glow card sự kiện sát deadline (gây chú ý cho seller) */}
+      <style>{`@keyframes fzPulse{0%,100%{opacity:1;transform:scale(1)}50%{opacity:.3;transform:scale(.7)}}@keyframes fzGlow{0%,100%{box-shadow:0 0 0 0 rgba(219,107,94,0)}50%{box-shadow:0 0 0 5px rgba(219,107,94,.28)}}`}</style>
+
       {/* Bộ chọn thời gian — 1 dòng mảnh, không chiếm card */}
       <div style={{ display: "flex", justifyContent: "flex-end", marginBottom: 12 }}>
         <DateRangePicker value={dr} onChange={setDr} align="right" />
@@ -207,9 +224,18 @@ export default function DashboardClient({ canDesigns, canOrders, canVideos, isAd
 
           {/* v707 · GOOGLE TRENDS — panel RIÊNG nằm TRÊN Daily Brief (user chốt 01/12); "Trending now" NGUYÊN BẢN — seller tự chọn lọc; selector giờ riêng */}
           {gt && gt.items.length > 0 && (
-            <div className="panel" style={{ padding: 16, marginBottom: 14 }}>
+            // v710 · nền tông xanh FUSION (bản sáng của navy Leaderboard) — user chốt "đồng điệu cả website"
+            <div style={{ padding: 16, marginBottom: 14, borderRadius: 18, background: "linear-gradient(135deg,#EEF5FF 0%,#E2EDFD 100%)", border: "1px solid #CFE0F7", boxShadow: "0 2px 10px rgba(62,123,214,.07)" }}>
               <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", flexWrap: "wrap", gap: 8, marginBottom: 8 }}>
-                <div style={{ fontWeight: 800, fontSize: 13 }}>Google Trends <span style={{ color: "var(--muted)", fontWeight: 500, fontSize: 11.5 }}>· Trending now · US{gt.fallback ? " · (this window unavailable — showing ~24h)" : ""}</span></div>
+                <div style={{ fontWeight: 800, fontSize: 14, display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+                  <span style={{ display: "inline-flex", width: 22, height: 22, borderRadius: 7, background: "#3E7BD6", color: "#fff", alignItems: "center", justifyContent: "center", flexShrink: 0 }}><IconTrendUp /></span>
+                  Google Trends
+                  {/* v711 · badge LIVE chấm nhấp nháy — tín hiệu realtime hút mắt seller */}
+                  <span style={{ display: "inline-flex", alignItems: "center", gap: 5, fontSize: 10, fontWeight: 800, color: "#1E9E5A", background: "rgba(47,163,107,.13)", border: "1px solid rgba(47,163,107,.4)", borderRadius: 999, padding: "2px 9px" }}>
+                    <span style={{ width: 7, height: 7, borderRadius: 999, background: "#2FA36B", animation: "fzPulse 1.6s ease-in-out infinite" }} />LIVE
+                  </span>
+                  <span style={{ color: "var(--muted)", fontWeight: 500, fontSize: 11.5 }}>US{gtAt ? ` · updated ${gtAt}` : ""}{gt.fallback ? " · (this window unavailable — showing ~24h)" : ""}</span>
+                </div>
                 <div style={{ display: "flex", alignItems: "center", gap: 4 }}>
                   {([[4, "4h"], [24, "24h"], [48, "48h"], [168, "7d"]] as [number, string][]).map(([h, l]) => (
                     <button key={h} onClick={() => setGtHours(h)} disabled={gtBusy}
@@ -222,7 +248,7 @@ export default function DashboardClient({ canDesigns, canOrders, canVideos, isAd
               <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(310px, 1fr))", gap: 8, opacity: gtBusy ? 0.5 : 1 }}>
                 {gt.items.map((x, i) => (
                   <a key={i} href={`https://trends.google.com/trends/explore?q=${encodeURIComponent(x.q)}&geo=US`} target="_blank" rel="noreferrer"
-                    style={{ display: "flex", alignItems: "center", gap: 10, padding: "8px 10px", borderRadius: 10, border: "1px solid var(--line)", textDecoration: "none", color: "inherit", background: "#fff" }}>
+                    style={{ display: "flex", alignItems: "center", gap: 10, padding: "8px 10px", borderRadius: 10, border: i === 0 ? "1.5px solid #3E7BD6" : "1px solid var(--line)", textDecoration: "none", color: "inherit", background: i === 0 ? "#F2F8FF" : "#fff" }}>
                     <span style={{ fontSize: 11, fontWeight: 700, color: "var(--faint)", width: 18, flexShrink: 0, textAlign: "right" }}>{i + 1}</span>
                     <div style={{ flex: 1, minWidth: 0 }}>
                       <div style={{ fontSize: 13, fontWeight: 800, textTransform: "capitalize", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
@@ -247,9 +273,15 @@ export default function DashboardClient({ canDesigns, canOrders, canVideos, isAd
           Hiện cho MỌI role (seller là đối tượng chính). Events tính trong code (luôn đúng);
           trends do AI sinh 1 lần/ngày qua cron — chưa có thì chỉ hiện events. */}
       {brief && (brief.events.length > 0 || brief.brief) && (
-        <div className="panel" style={{ padding: 16, marginBottom: 14 }}>
+        // v710 · nền cùng tông với khối Google Trends — card con giữ trắng để nổi khối
+        <div style={{ padding: 16, marginBottom: 14, borderRadius: 18, background: "linear-gradient(135deg,#EEF5FF 0%,#E2EDFD 100%)", border: "1px solid #CFE0F7", boxShadow: "0 2px 10px rgba(62,123,214,.07)" }}>
           <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", marginBottom: 10 }}>
-            <div style={{ fontWeight: 800, fontSize: 14.5 }}>Daily Brief <span style={{ color: "var(--muted)", fontWeight: 500, fontSize: 12 }}>· gift events & POD trends{brief.brief ? ` · ${brief.brief.date}` : ""}</span></div>
+            <div style={{ fontWeight: 800, fontSize: 14.5, display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+              Daily Brief
+              {/* v711 · chip đếm sự kiện đang trong CỬA SỔ HÀNH ĐỘNG — kéo mắt seller vào việc phải làm */}
+              {(() => { const n = brief.events.filter((e) => e.phase !== "radar").length; return n > 0 ? <span style={{ fontSize: 10, fontWeight: 800, color: "#C9760F", background: "rgba(224,145,60,.14)", border: "1px solid rgba(224,145,60,.45)", borderRadius: 999, padding: "2px 9px" }}>{n} EVENT{n > 1 ? "S" : ""} NEED ACTION</span> : null; })()}
+              <span style={{ color: "var(--muted)", fontWeight: 500, fontSize: 12 }}>· gift events & POD trends{brief.brief ? ` · ${brief.brief.date}` : ""}</span>
+            </div>
             {isAdmin && <button className="btn" style={{ fontSize: 12, padding: "4px 10px" }} disabled={briefBusy} onClick={regenBrief}>{briefBusy ? "Generating…" : "↻ Refresh trends"}</button>}
           </div>
 
@@ -260,7 +292,7 @@ export default function DashboardClient({ canDesigns, canOrders, canVideos, isAd
                 const ph = PHASE_UI[e.phase] ?? PHASE_UI.radar;
                 const ideas = brief.brief?.eventIdeas?.find((x) => x.event.toLowerCase() === e.name.toLowerCase())?.ideas ?? [];
                 return (
-                  <div key={e.name} style={{ border: "1px solid var(--line)", borderRadius: 12, padding: "11px 13px", background: "#fff", borderTop: `3px solid ${ph.color}` }}>
+                  <div key={e.name} style={{ border: "1px solid var(--line)", borderRadius: 12, padding: "11px 13px", background: "#fff", borderTop: `3px solid ${ph.color}`, animation: e.phase === "lastcall" ? "fzGlow 1.8s ease-in-out infinite" : undefined }}>
                     <div style={{ display: "flex", justifyContent: "space-between", alignItems: "baseline", gap: 8 }}>
                       <div style={{ fontWeight: 800, fontSize: 13 }}>{e.name}</div>
                       <div style={{ fontSize: 11.5, color: "var(--muted)", whiteSpace: "nowrap" }}>{e.date.slice(5)} · <b style={{ color: e.daysLeft <= 10 ? "var(--red)" : "var(--ink)" }}>{e.daysLeft}d</b></div>
