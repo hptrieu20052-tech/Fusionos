@@ -28,11 +28,34 @@ function broadcastCount() {
   });
 }
 
-// ===== Tiền: {amount,divisor} | "US$1,234.56" | number =====
+// ===== Tiền: {amount,divisor} | "US$1,234.56" | "1.234,56 €" (EU) | number =====
+// v698-ext · FIX shop EUR/EU: "45,43 €" từng bị bóc thành 4543 (×100 doanh thu — vụ MadalinaGermany).
+// Parser mới hiểu cả 2 kiểu: dấu đứng SAU CÙNG có 1-2 số theo sau = dấu thập phân, còn lại là nghìn.
+function parseMoneyStr(s) {
+  const neg = /-/.test(s);
+  s = String(s).replace(/[^0-9.,]/g, "");
+  if (!s) return 0;
+  const lastDot = s.lastIndexOf("."), lastComma = s.lastIndexOf(",");
+  let intPart = s, frac = "";
+  const splitAt = (i, sep) => { intPart = s.slice(0, i).replace(/[.,]/g, ""); frac = s.slice(i + 1); void sep; };
+  if (lastDot >= 0 && lastComma >= 0) {
+    splitAt(Math.max(lastDot, lastComma)); // "1.234,56" → 1234.56 · "1,234.56" → 1234.56
+  } else if (lastComma >= 0) {
+    const after = s.length - lastComma - 1;
+    if (after === 3 && s.length > 4) intPart = s.replace(/,/g, ""); // "1,234" → nghìn
+    else splitAt(lastComma);                                        // "45,43" → 45.43 (EU)
+  } else if (lastDot >= 0) {
+    const after = s.length - lastDot - 1;
+    if (after === 3 && s.length > 4) intPart = s.replace(/\./g, ""); // "1.234" → nghìn (EU)
+    else splitAt(lastDot);                                           // "45.43" → 45.43 (US)
+  }
+  const n = Number(intPart + (frac ? "." + frac : ""));
+  return isNaN(n) ? 0 : (neg ? -n : n);
+}
 function money(v) {
   if (v == null) return 0;
   if (typeof v === "number") return isNaN(v) ? 0 : v;
-  if (typeof v === "string") { const n = Number(v.replace(/[^0-9.\-]/g, "")); return isNaN(n) ? 0 : n; }
+  if (typeof v === "string") return parseMoneyStr(v);
   if (typeof v === "object") {
     if (v.amount != null && v.divisor) return Number(v.amount) / Number(v.divisor);
     if (typeof v.formatted_value === "string") return money(v.formatted_value); // "$47.08"
