@@ -101,10 +101,10 @@ export async function syncPrintway(opts: { force?: boolean; budgetMs?: number } 
       noTrack = head.concat(rest.slice(off), rest.slice(0, off));
     }
     const trackDeadline = Math.min(Date.now() + 30_000, hardStop - 10_000); // chừa chỗ cost + trả response
-    let trackLeft = 0;
-    for (let ti = 0; ti < noTrack.length; ti++) {
-      const x = noTrack[ti];
-      if (Date.now() > trackDeadline) { trackLeft = noTrack.length - ti; break; }
+    // v722 · 4 LUỒNG song song (1 luồng chỉ ~40 đơn/lượt — "rất nhiều đơn không update" khi backlog
+    // trăm đơn). 4 luồng × ~1.5 call/s ≈ 6 req/s = 18 req/3s, dưới xa rate 50 req/3s của Printway.
+    const tq = noTrack.slice();
+    const scanOne = async (x: (typeof noTrack)[number]) => {
       try {
         const ffId = x.externalFfId as string;
         const pwId = /^PW/i.test(ffId) ? ffId : undefined;
@@ -128,8 +128,16 @@ export async function syncPrintway(opts: { force?: boolean; budgetMs?: number } 
       } catch (e) {
         errors.push(`${ff.name} track ${x.externalFfId}: ${String((e as Error)?.message ?? e).slice(0, 120)}`);
       }
-      await new Promise((r) => setTimeout(r, 70)); // an toàn rate limit Printway (50 req/3s)
-    }
+    };
+    const trackWorker = async () => {
+      while (tq.length && Date.now() <= trackDeadline) {
+        const x = tq.shift(); if (!x) return;
+        await scanOne(x);
+        await new Promise((r) => setTimeout(r, 70)); // đệm an toàn rate limit
+      }
+    };
+    await Promise.all([trackWorker(), trackWorker(), trackWorker(), trackWorker()]);
+    const trackLeft = tq.length;
     if (trackLeft > 0) errors.push(`${ff.name}: còn ${trackLeft} đơn chưa quét tracking (hết thời gian) — bấm Sync now lần nữa để tiếp tục`);
 
     // GIÁ THẬT: webhook/list của Printway không mang tiền → gọi /order/detail cho các đơn còn $0.
