@@ -41,6 +41,19 @@ export async function GET(req: NextRequest) {
   if (!session || (session.role !== "admin" && (await levelOf(session, "fulfillment")) < 2)) {
     return NextResponse.json({ ok: false, error: "forbidden" }, { status: 403 });
   }
+  // v719 · ?force=1 — ÉP quét tracking/cost TOÀN BỘ nhà in ngay từ trình duyệt (khỏi F12/console),
+  // bỏ throttle 10 phút. Admin mở: /api/fulfillment/printway-sync?force=1 — chạy ~30-60s rồi trả JSON;
+  // trong errors còn dòng "còn N đơn chưa quét" thì mở lại lần nữa để quét tiếp.
+  if (req.nextUrl.searchParams.get("force") === "1") {
+    const fail = (e: unknown) => ({ ok: false, updated: 0, errors: [String((e as Error)?.message ?? e)] });
+    const [printway, printify, others] = await Promise.all([
+      syncPrintway({ force: true }).catch(fail),
+      syncPrintify({ force: true }).catch(fail),
+      syncOnosWem({ force: true }).catch(fail),
+    ]);
+    return NextResponse.json({ ok: true, forced: true, printway, printify, others });
+  }
+
   const id = (req.nextUrl.searchParams.get("debug") ?? "").trim();
   if (!id) return NextResponse.json({ ok: false, error: "missing ?debug=<PWN… hoặc ffoId>" }, { status: 400 });
 
