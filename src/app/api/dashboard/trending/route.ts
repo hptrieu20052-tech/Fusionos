@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { getSession } from "@/lib/auth";
-import { fetchGoogleTrends, fetchTrendingNow, viTranslate } from "@/lib/daily-brief";
+import { fetchGoogleTrends, fetchTrendingNow, fetchTrendingNowRaw, viTranslate } from "@/lib/daily-brief";
 
 export const dynamic = "force-dynamic";
 export const maxDuration = 15;
@@ -17,6 +17,13 @@ export async function GET(req: NextRequest) {
   if (!session) return NextResponse.json({ ok: false, error: "unauthorized" }, { status: 401 });
   const hRaw = Number(req.nextUrl.searchParams.get("hours") ?? 24);
   const hours = [4, 24, 48, 168].indexOf(hRaw) >= 0 ? hRaw : 24;
+
+  // v718 · ?raw=1 (CHỈ admin): trả payload thô batchexecute để giải mã field volume — phục vụ
+  // đồng bộ danh sách/thứ tự/số liệu với app Thịnh hành.
+  if (req.nextUrl.searchParams.get("raw") === "1") {
+    if (session.role !== "admin") return NextResponse.json({ ok: false, error: "forbidden" }, { status: 403 });
+    return NextResponse.json({ ok: true, hours, raw: await fetchTrendingNowRaw(hours) });
+  }
 
   // v712 · user soi thấy 24h KHÔNG khớp app (app 200K+, mình 1000+; thứ tự khác): field volume của
   // batchexecute không phải tổng lượt tìm kiếm. Chốt lại: 24h = RSS CHÍNH CHỦ làm nguồn chính (danh

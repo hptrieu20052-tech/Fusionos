@@ -57,6 +57,24 @@ export type GTrendItem = { q: string; traffic: string; news: string[]; img?: str
 // trang trends.google.com (không chính thức, không key). Parse PHÒNG HỜ tối đa — Google đổi format thì
 // trả [] và caller rơi về feed RSS 24h (ổn định). Volume là số thô → format 500K+/2M+ như app.
 const fmtVol = (v: number) => !Number.isFinite(v) || v <= 0 ? "" : v >= 1e6 ? `${Math.round(v / 1e6)}M+` : v >= 1e3 ? `${Math.round(v / 1e3)}K+` : `${v}+`;
+// v718 · DEBUG: trả payload THÔ của batchexecute để giải mã đúng field volume/thứ tự như app
+// (admin mở ?raw=1 rồi gửi kết quả — xong việc có thể giữ lại, vô hại vì chỉ admin gọi được).
+export async function fetchTrendingNowRaw(hours: number): Promise<string> {
+  try {
+    const h = [4, 24, 48, 168].indexOf(hours) >= 0 ? hours : 24;
+    const inner = JSON.stringify([null, null, "US", 0, "en-US", h, 1]);
+    const body = new URLSearchParams({ "f.req": JSON.stringify([[["i0OFE", inner, null, "generic"]]]) }).toString();
+    const res = await fetch("https://trends.google.com/_/TrendsUi/data/batchexecute?rpcids=i0OFE&hl=en-US", {
+      method: "POST",
+      headers: { "Content-Type": "application/x-www-form-urlencoded;charset=UTF-8", "User-Agent": "Mozilla/5.0 (compatible; FusionOS/1.0)" },
+      body, signal: AbortSignal.timeout(8000),
+    });
+    const text = await res.text();
+    const line = text.split("\n").find((l) => l.startsWith('[["wrb.fr"'));
+    return (line ?? text).slice(0, 120000);
+  } catch (e) { return "ERR: " + String((e as Error)?.message ?? e); }
+}
+
 export async function fetchTrendingNow(hours: number): Promise<GTrendItem[]> {
   try {
     const h = [4, 24, 48, 168].indexOf(hours) >= 0 ? hours : 24;
