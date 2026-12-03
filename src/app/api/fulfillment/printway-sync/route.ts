@@ -22,12 +22,15 @@ export async function POST(req: NextRequest) {
   const force = !!b.force;
   // Chạy TẤT CẢ nhà in (trước đây mở trang Orders chỉ đồng bộ Printway → Merchize/ONOS/Wem/FlashShip
   // phải đợi cron 5' + throttle 10'/nhà). Bản thân mỗi sync vẫn tự throttle nên gọi dày vẫn an toàn.
+  // v720 · TUẦN TỰ + ngân sách: chạy song song cả 3 (nhất là khi force) vượt trần 60s → nút trên
+  // Orders "failed". Printway trước (hay đau nhất), còn giờ mới tới Printify rồi Onos/Lenful —
+  // nhà nào chưa tới lượt thì lượt bấm sau tới (mỗi sync tự throttle nên bấm dày vẫn an toàn).
+  const started = Date.now();
   const fail = (e: unknown) => ({ ok: false, updated: 0, errors: [String((e as Error)?.message ?? e)] });
-  const [printway, printify, others] = await Promise.all([
-    syncPrintway({ force }).catch(fail),
-    syncPrintify({ force }).catch(fail),
-    syncOnosWem({ force }).catch(fail),
-  ]);
+  const skippedBudget = { ok: false, updated: 0, errors: ["skipped (time budget) — bấm Sync lần nữa"] };
+  const printway = await syncPrintway({ force }).catch(fail);
+  const printify = Date.now() - started < 35000 ? await syncPrintify({ force }).catch(fail) : skippedBudget;
+  const others = Date.now() - started < 45000 ? await syncOnosWem({ force }).catch(fail) : skippedBudget;
   const updated = (printway.updated ?? 0) + (printify.updated ?? 0) + (others.updated ?? 0);
   return NextResponse.json({ ok: true, updated, printway, printify, others });
 }
@@ -45,13 +48,15 @@ export async function GET(req: NextRequest) {
   // bỏ throttle 10 phút. Admin mở: /api/fulfillment/printway-sync?force=1 — chạy ~30-60s rồi trả JSON;
   // trong errors còn dòng "còn N đơn chưa quét" thì mở lại lần nữa để quét tiếp.
   if (req.nextUrl.searchParams.get("force") === "1") {
+    // v720 · CHỈ ép Printway: bản v719 force cả 3 nhà song song → vượt trần 60s → 504 "failed".
+    // Printway một mình (list + 30s quét detail + cost) vừa khít ngân sách. Muốn ép nhà khác:
+    // ?force=1&ff=printify hoặc ff=onos.
     const fail = (e: unknown) => ({ ok: false, updated: 0, errors: [String((e as Error)?.message ?? e)] });
-    const [printway, printify, others] = await Promise.all([
-      syncPrintway({ force: true }).catch(fail),
-      syncPrintify({ force: true }).catch(fail),
-      syncOnosWem({ force: true }).catch(fail),
-    ]);
-    return NextResponse.json({ ok: true, forced: true, printway, printify, others });
+    const ffSel = (req.nextUrl.searchParams.get("ff") ?? "printway").toLowerCase();
+    const result = ffSel === "printify" ? await syncPrintify({ force: true }).catch(fail)
+      : ffSel === "onos" ? await syncOnosWem({ force: true }).catch(fail)
+      : await syncPrintway({ force: true }).catch(fail);
+    return NextResponse.json({ ok: true, forced: ffSel, result });
   }
 
   const id = (req.nextUrl.searchParams.get("debug") ?? "").trim();
