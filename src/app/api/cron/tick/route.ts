@@ -48,6 +48,19 @@ async function tick(req: NextRequest) {
   const started = Date.now();
   const deadline = started + 50000; // chừa 10s an toàn trước maxDuration
 
+  // v714 · CHIA NGÂN SÁCH TICK — vụ 03/12: vòng kéo đơn 60+ store nuốt trọn 50s MỌI tick nên
+  // printway/printify/onosWem/supportMail/metaRules/dailyBrief "skipped (time budget)" vĩnh viễn
+  // (tracking Printway không bao giờ về). Giờ: ingest ≤25s · sweep tracking ≤38s · phần còn lại
+  // CHẮC CHẮN thuộc về các job xoay vòng.
+  const ingestDeadline = started + 25000;
+  const sweepDeadline = started + 38000;
+
+  // ---- 0. Daily Seller Brief (v696 · v714 dời lên ĐẦU) ----
+  // 1 lần/ngày: có file hôm nay rồi = 1 R2 GET (~100ms). Chưa có → gọi AI (~20-40s): tick đó ingest
+  // chịu thiệt một lượt, tick sau bù — còn hơn nằm cuối hàng không bao giờ được chạy như trước.
+  let dailyBrief: unknown = { skipped: "time budget" };
+  dailyBrief = await ensureDailyBrief();
+
   // ---- 1. Etsy: kéo đơn mới cho mọi store đã connect ----
   // v598 · store xoá mềm không sync nữa (dòng vẫn còn để giữ liên kết listing/đơn).
   const stores = await db.select({
@@ -55,9 +68,17 @@ async function tick(req: NextRequest) {
     name: schema.stores.name, c: schema.stores.apiCredentials,
   }).from(schema.stores).where(ne(schema.stores.status, "deleted" as never));
 
+  // v714 · XOAY VÒNG store theo khung 10 phút — ingest bị cắt ở 25s thì tick sau nhóm store cuối
+  // danh sách được lên đầu, không store nào bị bỏ đói vĩnh viễn.
+  if (stores.length > 1) {
+    const off = Math.floor(started / 600000) % stores.length;
+    const head = stores.splice(0, off);
+    for (const h of head) stores.push(h);
+  }
+
   const etsy: { store: string; ok: boolean; received?: number; created?: number; skipped?: number; error?: string }[] = [];
   for (const st of stores) {
-    if (Date.now() > deadline) { etsy.push({ store: st.name, ok: false, error: "skipped (time budget)" }); continue; }
+    if (Date.now() > ingestDeadline) { etsy.push({ store: st.name, ok: false, error: "skipped (time budget)" }); continue; }
     const cred = st.c as Record<string, string> | null;
     if (!readEtsyCfg(cred).refreshToken) continue; // store chưa connect Etsy → bỏ qua êm
     try {
@@ -76,7 +97,7 @@ async function tick(req: NextRequest) {
   // ---- 1b. TikTok: kéo đơn mới cho mọi store đã connect ----
   const tiktok: { store: string; ok: boolean; received?: number; created?: number; updated?: number; skipped?: number; error?: string }[] = [];
   for (const st of stores) {
-    if (Date.now() > deadline) { tiktok.push({ store: st.name, ok: false, error: "skipped (time budget)" }); continue; }
+    if (Date.now() > ingestDeadline) { tiktok.push({ store: st.name, ok: false, error: "skipped (time budget)" }); continue; }
     const cred = st.c as Record<string, string> | null;
     if (!readTtCfg(cred).refreshToken) continue;
     try {
@@ -98,7 +119,7 @@ async function tick(req: NextRequest) {
   for (const st of stores) {
     const cred = (((st.c ?? {}) as Record<string, unknown>).shopbase ?? null) as ShopBaseCred | null;
     if (!shopbaseConfigured(cred)) continue; // store không phải ShopBase / chưa cấu hình → bỏ qua êm
-    if (Date.now() > deadline) { shopbase.push({ store: st.name, ok: false, error: "skipped (time budget)" }); continue; }
+    if (Date.now() > ingestDeadline) { shopbase.push({ store: st.name, ok: false, error: "skipped (time budget)" }); continue; }
     try {
       const base = cred!.lastSyncAt ? new Date(cred!.lastSyncAt).getTime() - 86400_000 : Date.now() - 60 * 86400_000;
       const raw = await fetchShopBaseOrders(cred!, { createdMin: new Date(base).toISOString(), maxPages: 4 });
@@ -120,7 +141,7 @@ async function tick(req: NextRequest) {
   for (const st of stores) {
     const cred = (((st.c ?? {}) as Record<string, unknown>).woocommerce ?? null) as WooCred | null;
     if (!wooConfigured(cred)) continue;
-    if (Date.now() > deadline) { woocommerce.push({ store: st.name, ok: false, error: "skipped (time budget)" }); continue; }
+    if (Date.now() > ingestDeadline) { woocommerce.push({ store: st.name, ok: false, error: "skipped (time budget)" }); continue; }
     try {
       const base = cred!.lastSyncAt ? new Date(cred!.lastSyncAt).getTime() - 86400_000 : Date.now() - 60 * 86400_000;
       const raw = await fetchWooOrders(cred!, { after: new Date(base).toISOString(), maxPages: 4 });
@@ -140,7 +161,7 @@ async function tick(req: NextRequest) {
   // ---- 1c. TikTok Shipping: tự lấy label cho đơn ĐÃ Arrange (có package) mà chưa có label ----
   // Idempotent: đơn có tiktok_labels rồi thì bỏ qua. Đơn chưa Arrange → chưa có package → thử lại vòng sau.
   let ttLabelSweep: { tried: number; got: number; error?: string } = { tried: 0, got: 0 };
-  if (Date.now() < deadline) {
+  if (Date.now() < sweepDeadline) {
     try {
       const rows = (await db.execute(sql`
         SELECT id FROM orders
@@ -150,7 +171,7 @@ async function tick(req: NextRequest) {
         ORDER BY ordered_at DESC LIMIT 10
       `)).rows as { id: string }[];
       for (const r of rows) {
-        if (Date.now() > deadline) break;
+        if (Date.now() > sweepDeadline) break;
         ttLabelSweep.tried++;
         try { const res = await fetchAndStoreTiktokLabels(r.id); if (res.ok) ttLabelSweep.got++; } catch { /* skip */ }
       }
@@ -166,7 +187,7 @@ async function tick(req: NextRequest) {
   //           ngân sách 50s, đơn mới có tracking không bao giờ tới lượt. Giờ lọc theo
   //           tiktok_push_next_at và ưu tiên đơn ít lần thử nhất + mới nhất (cần MIGRATION v163).
   let ttTrackSweep: { tried: number; pushed: number; failed?: number; reasons?: string[]; error?: string } = { tried: 0, pushed: 0 };
-  if (Date.now() < deadline) {
+  if (Date.now() < sweepDeadline) {
     try {
       const rows = (await db.execute(sql`
         SELECT o.id FROM orders o
@@ -183,7 +204,7 @@ async function tick(req: NextRequest) {
       const reasons: string[] = [];
       let failed = 0;
       for (const r of rows) {
-        if (Date.now() > deadline) break;
+        if (Date.now() > sweepDeadline) break;
         ttTrackSweep.tried++;
         try {
           const res = await pushTiktokTrackingForOrder(r.id);
@@ -204,7 +225,7 @@ async function tick(req: NextRequest) {
   // Cùng khuôn với sweep TikTok: lọc theo shopify_push_next_at (backoff) + ưu tiên ít lần thử nhất,
   // để 1 đơn hỏng (vd thiếu scope write_merchant_managed_fulfillment_orders) không ăn hết ngân sách.
   let shTrackSweep: { tried: number; pushed: number; failed?: number; reasons?: string[]; error?: string } = { tried: 0, pushed: 0 };
-  if (Date.now() < deadline) {
+  if (Date.now() < sweepDeadline) {
     try {
       const rows = (await db.execute(sql`
         SELECT o.id FROM orders o
@@ -221,7 +242,7 @@ async function tick(req: NextRequest) {
       const reasons: string[] = [];
       let failed = 0;
       for (const r of rows) {
-        if (Date.now() > deadline) break;
+        if (Date.now() > sweepDeadline) break;
         shTrackSweep.tried++;
         try {
           const res = await pushShopifyTrackingForOrder(r.id);
@@ -243,7 +264,7 @@ async function tick(req: NextRequest) {
   // khách không nhận được mail tracking. Cùng khuôn sweep TikTok/Shopify: backoff + ưu tiên ít lần thử.
   // Chưa chạy MIGRATION_v641 → query lỗi êm (error ghi vào summary), các job khác không ảnh hưởng.
   let wooTrackSweep: { tried: number; pushed: number; failed?: number; reasons?: string[]; error?: string } = { tried: 0, pushed: 0 };
-  if (Date.now() < deadline) {
+  if (Date.now() < sweepDeadline) {
     try {
       const rows = (await db.execute(sql`
         SELECT o.id FROM orders o
@@ -260,7 +281,7 @@ async function tick(req: NextRequest) {
       const reasons: string[] = [];
       let failed = 0;
       for (const r of rows) {
-        if (Date.now() > deadline) break;
+        if (Date.now() > sweepDeadline) break;
         wooTrackSweep.tried++;
         try {
           const res = await pushWooTrackingForOrder(r.id);
@@ -282,21 +303,13 @@ async function tick(req: NextRequest) {
   // Mỗi tick kéo order_number từ Shopify cho tối đa 250 đơn thiếu nhãn (1 call API/store) →
   // vài tick là phủ hết lịch sử, sau đó mỗi tick chỉ tốn 1 SELECT rỗng.
   let shLabelBackfill: { scanned: number; labeled: number; errors?: string[] } | { error: string } = { scanned: 0, labeled: 0 };
-  if (Date.now() < deadline) {
+  if (Date.now() < sweepDeadline) {
     try {
       const r = await backfillShopifyOrderLabels(250);
       shLabelBackfill = { scanned: r.scanned, labeled: r.labeled, ...(r.errors.length ? { errors: r.errors.slice(0, 5) } : {}) };
     } catch (e) { shLabelBackfill = { error: String((e as Error)?.message ?? e).slice(0, 160) }; }
   }
 
-  // ---- 1b6. Daily Seller Brief (v696) ----
-  // 1 lần/ngày: hôm nay có file R2 rồi thì chỉ tốn 1 GET (rẻ). Chưa có → gọi AI (~20-40s) nên CHỈ
-  // chạy khi tick còn tươi (<15s đã trôi) — tick sinh brief chịu thiệt các job xoay vòng 1 lượt,
-  // tick sau bù lại. Lỗi (chưa cấu hình OPENROUTER_API_KEY…) → ghi summary, không chặn job khác.
-  let dailyBrief: unknown = { skipped: "time budget" };
-  if (Date.now() - started < 15000) {
-    dailyBrief = await ensureDailyBrief();
-  }
 
   // ---- 2/2b/3. Ba poll backup: Printway · Printify · ONOS+WEM ----
   // BUG CŨ: chạy CỐ ĐỊNH theo thứ tự printway → printify → onosWem. Hết 50s ở giữa chừng thì
