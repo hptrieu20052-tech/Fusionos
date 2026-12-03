@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { getSession } from "@/lib/auth";
-import { fetchGoogleTrends, fetchTrendingNow } from "@/lib/daily-brief";
+import { fetchGoogleTrends, fetchTrendingNow, viTranslate } from "@/lib/daily-brief";
 
 export const dynamic = "force-dynamic";
 export const maxDuration = 15;
@@ -41,6 +41,11 @@ export async function GET(req: NextRequest) {
         return r ? { ...x, news: x.news.length ? x.news : r.news, img: x.img ?? r.img ?? null, source: x.source || r.source } : x;
       });
     }
+  }
+  // v717 · user chốt: TIN hiển thị bằng tiếng Việt (tên trend giữ tiếng Anh — là từ khoá để search).
+  if (items.length) {
+    const tr = await viTranslate(items.map((x) => x.news[0] ?? ""));
+    items = items.map((x, i) => (x.news.length && tr[i] ? { ...x, news: [tr[i]].concat(x.news.slice(1)) } : x));
   }
   return NextResponse.json({ ok: true, hours, fallback, items });
 }

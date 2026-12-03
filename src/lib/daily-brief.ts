@@ -86,6 +86,24 @@ export async function fetchTrendingNow(hours: number): Promise<GTrendItem[]> {
   } catch { return []; }
 }
 
+// v717 · Dịch nhanh sang tiếng Việt (endpoint gtx công khai của Google Translate, không key).
+// Dùng cho TIN của Google Trends — lỗi/chậm (>4s) thì trả nguyên văn tiếng Anh, không chặn trang.
+export async function viTranslate(texts: string[]): Promise<string[]> {
+  return Promise.all(texts.map(async (t) => {
+    if (!t || !t.trim()) return t;
+    try {
+      const u = "https://translate.googleapis.com/translate_a/single?client=gtx&sl=en&tl=vi&dt=t&q=" + encodeURIComponent(t);
+      const r = await fetch(u, { signal: AbortSignal.timeout(4000), headers: { "User-Agent": "Mozilla/5.0 (compatible; FusionOS/1.0)" } });
+      if (!r.ok) return t;
+      const j = (await r.json()) as unknown[];
+      const segs = Array.isArray(j?.[0]) ? (j[0] as unknown[][]) : [];
+      let out = "";
+      for (const sg of segs) if (sg && typeof sg[0] === "string") out += sg[0];
+      return out || t;
+    } catch { return t; }
+  }));
+}
+
 export async function fetchGoogleTrends(): Promise<GTrendItem[]> {
   try {
     const res = await fetch("https://trends.google.com/trending/rss?geo=US", {
@@ -126,7 +144,7 @@ export async function generateDailyBrief(events?: GiftEvent[], opts?: { timeoutM
     "HARD RULES: never suggest trademarked or copyrighted characters, brands, logos, song lyrics, celebrities or sports teams " +
     "(no Disney/Pokemon/NFL/Taylor Swift etc.) — only original, generic themes we can legally print. Family-friendly only. " +
     // v716 · đội seller người Việt đọc: what/ideas viết TIẾNG VIỆT; title/products/keywords giữ tiếng Anh (từ khoá US).
-    "LANGUAGE: write \"what\", every item in \"ideas\" and every item in eventIdeas.ideas in VIETNAMESE (the sellers are Vietnamese). Keep \"title\", \"products\" and \"keywords\" in English (US search terms).";
+    "LANGUAGE: write \"title\", \"what\", every item in \"ideas\" and every item in eventIdeas.ideas in VIETNAMESE (the sellers are Vietnamese; title ngắn gọn, hấp dẫn). Keep \"products\" and \"keywords\" in English (US search terms).";
 
   const user =
     `Today is ${date}. Research what is trending RIGHT NOW (this week) in: personalized gifts, Etsy searches, ` +
