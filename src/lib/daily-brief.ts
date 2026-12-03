@@ -13,7 +13,7 @@ import { readFile, writeFile } from "@/lib/storage";
 import { orChatJSON } from "@/lib/ai/openrouter";
 import { upcomingGiftEvents, type GiftEvent } from "@/lib/gift-events";
 
-export type BriefTrend = { title: string; what: string; source?: string; volume?: string; products: string[]; ideas: string[]; keywords: string[] };
+export type BriefTrend = { title: string; what: string; source?: string; volume?: string; img?: string | null; products: string[]; ideas: string[]; keywords: string[] };
 export type DailyBrief = {
   date: string;           // YYYY-MM-DD (UTC)
   generatedAt: string;
@@ -125,7 +125,8 @@ export async function generateDailyBrief(events?: GiftEvent[], opts?: { timeoutM
     "(parents, grandparents, pet owners, gift buyers) — skip general news, politics, tech, finance, celebrity gossip. " +
     "HARD RULES: never suggest trademarked or copyrighted characters, brands, logos, song lyrics, celebrities or sports teams " +
     "(no Disney/Pokemon/NFL/Taylor Swift etc.) — only original, generic themes we can legally print. Family-friendly only. " +
-    "All output in English.";
+    // v716 · đội seller người Việt đọc: what/ideas viết TIẾNG VIỆT; title/products/keywords giữ tiếng Anh (từ khoá US).
+    "LANGUAGE: write \"what\", every item in \"ideas\" and every item in eventIdeas.ideas in VIETNAMESE (the sellers are Vietnamese). Keep \"title\", \"products\" and \"keywords\" in English (US search terms).";
 
   const user =
     `Today is ${date}. Research what is trending RIGHT NOW (this week) in: personalized gifts, Etsy searches, ` +

@@ -19,14 +19,27 @@ type Kpi = { orders: number; revenue: number; prevOrders: number | null; prevRev
 
 // v696 · Daily Brief — bản tin sự kiện + trending POD cho MỌI role (seller là chính).
 type BriefEvent = { name: string; date: string; daysLeft: number; tier: string; phase: "radar" | "design" | "ads" | "lastcall"; angle: string };
-type BriefTrend = { title: string; what: string; source?: string; volume?: string; products: string[]; ideas: string[]; keywords: string[] };
+type BriefTrend = { title: string; what: string; source?: string; volume?: string; img?: string | null; products: string[]; ideas: string[]; keywords: string[] };
 type Brief = { date: string; trends: BriefTrend[]; eventIdeas: { event: string; ideas: string[] }[] } | null;
+// v716 · user chốt: 2 khối Google Trends + Daily Brief dùng TIẾNG VIỆT (đội toàn người Việt).
 const PHASE_UI: Record<BriefEvent["phase"], { label: string; color: string }> = {
-  radar: { label: "On radar", color: "#8A91A0" },
-  design: { label: "Design & list now", color: "#3E7BD6" },
-  ads: { label: "Push ads now", color: "#E0913C" },
-  lastcall: { label: "Last call", color: "#DB6B5E" },
+  radar: { label: "Theo dõi", color: "#8A91A0" },
+  design: { label: "Lên design + list ngay", color: "#3E7BD6" },
+  ads: { label: "Dồn ads ngay", color: "#E0913C" },
+  lastcall: { label: "Sát hạn ship", color: "#DB6B5E" },
 };
+// v716 · icon chủ đề cho event card (fill SVG, chọn theo tên sự kiện)
+const EV_ICONS: [RegExp, string][] = [
+  [/christmas/i, "M12 3 7 10h3l-4 6h5v3h2v-3h5l-4-6h3L12 3Z"],
+  [/valentine|mother|father|love|women|nurse/i, "M12 21C7 16.5 3 13.3 3 9.5 3 7 5 5 7.5 5c1.7 0 3.4 1 4.5 2.6C13.1 6 14.8 5 16.5 5 19 5 21 7 21 9.5c0 3.8-4 7-9 11.5Z"],
+  [/graduation|school|teacher/i, "M12 4 2 9l10 5 8-4v5h2V9L12 4ZM6 13.5V16c0 1.7 2.7 3 6 3s6-1.3 6-3v-2.5l-6 3-6-3Z"],
+  [/new year/i, "M12 2l2.4 4.9L20 8l-4 3.9.9 5.6L12 14.9 7.1 17.5 8 11.9 4 8l5.6-1.1L12 2Z"],
+  [/july|veteran|memorial|patriot/i, "M6 3h2v18H6V3Zm3 1h9l-2.5 3.5L18 11H9V4Z"],
+  [/dog|cat|pet/i, "M12 12.5c2.8 0 5 1.9 5 4.2 0 1.8-1.4 3.3-3.2 3.3h-3.6C8.4 20 7 18.5 7 16.7c0-2.3 2.2-4.2 5-4.2ZM7.2 11a1.9 1.9 0 1 1 0-3.8 1.9 1.9 0 0 1 0 3.8Zm9.6 0a1.9 1.9 0 1 1 0-3.8 1.9 1.9 0 0 1 0 3.8ZM9.7 7.6a1.9 1.9 0 1 1 0-3.8 1.9 1.9 0 0 1 0 3.8Zm4.6 0a1.9 1.9 0 1 1 0-3.8 1.9 1.9 0 0 1 0 3.8Z"],
+  [/halloween/i, "M16.5 3a8.5 8.5 0 1 0 4.4 10.5A7 7 0 0 1 16.5 3Z"],
+  [/thanksgiving|easter|spring/i, "M12 3C8 7 5 9.5 5 13.5A7 7 0 0 0 19 13.5C19 9.5 16 7 12 3Z"],
+];
+const evIcon = (name: string) => (EV_ICONS.find(([r]) => r.test(name))?.[1]) ?? "M7 2h2v3H7V2Zm8 0h2v3h-2V2ZM4 6h16v3H4V6Zm0 10h16v4H4v-4Zm0-6h16v5H4v-5Z";
 
 // v698 · Team Leaderboard — xếp hạng toàn công ty 3 bộ phận, ai cũng thấy mình đứng đâu.
 // v699 · bỏ emoji (user chốt: icon đơn giản, chuyên nghiệp) — top 3 là huy hiệu tròn vàng/bạc/đồng,
@@ -94,6 +107,7 @@ export default function DashboardClient({ canDesigns, canOrders, canVideos, isAd
   // v696 · Daily Brief — fetch 1 lần, không ăn theo range. Mọi role xem được.
   const [brief, setBrief] = useState<{ events: BriefEvent[]; brief: Brief } | null>(null);
   const [briefBusy, setBriefBusy] = useState(false);
+  const [xp, setXp] = useState<Record<string, boolean>>({}); // v716 · card nào đang xoè chi tiết
   useEffect(() => {
     fetch("/api/dashboard/brief").then((r) => r.json()).then((j) => { if (j.ok) setBrief({ events: j.events ?? [], brief: j.brief ?? null }); }).catch(() => { /* khối phụ */ });
   }, []);
@@ -234,14 +248,14 @@ export default function DashboardClient({ canDesigns, canOrders, canVideos, isAd
                   <span style={{ display: "inline-flex", alignItems: "center", gap: 5, fontSize: 10, fontWeight: 800, color: "#1E9E5A", background: "rgba(47,163,107,.13)", border: "1px solid rgba(47,163,107,.4)", borderRadius: 999, padding: "2px 9px" }}>
                     <span style={{ width: 7, height: 7, borderRadius: 999, background: "#2FA36B", animation: "fzPulse 1.6s ease-in-out infinite" }} />LIVE
                   </span>
-                  <span style={{ color: "var(--muted)", fontWeight: 500, fontSize: 11.5 }}>US{gtAt ? ` · updated ${gtAt}` : ""}{gt.fallback ? " · (this window unavailable — showing ~24h)" : ""}</span>
+                  <span style={{ color: "var(--muted)", fontWeight: 500, fontSize: 11.5 }}>Thịnh hành · US{gtAt ? ` · cập nhật ${gtAt}` : ""}{gt.fallback ? " · (khung giờ này đang lỗi — hiển thị ~24h)" : ""}</span>
                 </div>
                 <div style={{ display: "flex", alignItems: "center", gap: 4 }}>
                   {([[4, "4h"], [24, "24h"], [48, "48h"], [168, "7d"]] as [number, string][]).map(([h, l]) => (
                     <button key={h} onClick={() => setGtHours(h)} disabled={gtBusy}
                       style={{ fontSize: 11, fontWeight: 700, padding: "3px 10px", borderRadius: 999, cursor: "pointer", border: "1px solid " + (gtHours === h ? "#3E7BD6" : "var(--line)"), background: gtHours === h ? "#3E7BD6" : "#fff", color: gtHours === h ? "#fff" : "var(--muted)" }}>{l}</button>
                   ))}
-                  <a href="https://trends.google.com/trending?geo=US" target="_blank" rel="noreferrer" style={{ fontSize: 11, color: "#3E7BD6", marginLeft: 6, textDecoration: "none", fontWeight: 600 }}>Open ↗</a>
+                  <a href="https://trends.google.com/trending?geo=US" target="_blank" rel="noreferrer" style={{ fontSize: 11, color: "#3E7BD6", marginLeft: 6, textDecoration: "none", fontWeight: 600 }}>Mở Trends ↗</a>
                 </div>
               </div>
               {/* v706 · card như app Thịnh hành: query + volume, TIÊU ĐỀ TIN đầy đủ (2 dòng) + nguồn + ẢNH */}
@@ -252,7 +266,7 @@ export default function DashboardClient({ canDesigns, canOrders, canVideos, isAd
                     <span style={{ fontSize: 11, fontWeight: 700, color: "var(--faint)", width: 18, flexShrink: 0, textAlign: "right" }}>{i + 1}</span>
                     <div style={{ flex: 1, minWidth: 0 }}>
                       <div style={{ fontSize: 13, fontWeight: 800, textTransform: "capitalize", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
-                        {x.q}{x.traffic && <span style={{ fontSize: 10.5, fontWeight: 700, color: "#2FA36B", marginLeft: 7 }}>{x.traffic} searches</span>}
+                        {x.q}{x.traffic && <span style={{ fontSize: 10.5, fontWeight: 700, color: "#2FA36B", marginLeft: 7 }}>{x.traffic} lượt tìm</span>}
                       </div>
                       {x.news[0] && (
                         <div style={{ fontSize: 11.5, color: "var(--muted)", lineHeight: 1.4, marginTop: 2, display: "-webkit-box", WebkitLineClamp: 2, WebkitBoxOrient: "vertical" as const, overflow: "hidden" }}>{x.news[0]}</div>
@@ -279,10 +293,10 @@ export default function DashboardClient({ canDesigns, canOrders, canVideos, isAd
             <div style={{ fontWeight: 800, fontSize: 14.5, display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
               Daily Brief
               {/* v711 · chip đếm sự kiện đang trong CỬA SỔ HÀNH ĐỘNG — kéo mắt seller vào việc phải làm */}
-              {(() => { const n = brief.events.filter((e) => e.phase !== "radar").length; return n > 0 ? <span style={{ fontSize: 10, fontWeight: 800, color: "#C9760F", background: "rgba(224,145,60,.14)", border: "1px solid rgba(224,145,60,.45)", borderRadius: 999, padding: "2px 9px" }}>{n} EVENT{n > 1 ? "S" : ""} NEED ACTION</span> : null; })()}
-              <span style={{ color: "var(--muted)", fontWeight: 500, fontSize: 12 }}>· gift events & POD trends{brief.brief ? ` · ${brief.brief.date}` : ""}</span>
+              {(() => { const n = brief.events.filter((e) => e.phase !== "radar").length; return n > 0 ? <span style={{ fontSize: 10, fontWeight: 800, color: "#C9760F", background: "rgba(224,145,60,.14)", border: "1px solid rgba(224,145,60,.45)", borderRadius: 999, padding: "2px 9px" }}>{n} SỰ KIỆN CẦN LÀM NGAY</span> : null; })()}
+              <span style={{ color: "var(--muted)", fontWeight: 500, fontSize: 12 }}>· sự kiện quà tặng & trend POD{brief.brief ? ` · ${brief.brief.date}` : ""}</span>
             </div>
-            {isAdmin && <button className="btn" style={{ fontSize: 12, padding: "4px 10px" }} disabled={briefBusy} onClick={regenBrief}>{briefBusy ? "Generating…" : "↻ Refresh trends"}</button>}
+            {isAdmin && <button className="btn" style={{ fontSize: 12, padding: "4px 10px" }} disabled={briefBusy} onClick={regenBrief}>{briefBusy ? "Đang tạo…" : "↻ Làm mới trend"}</button>}
           </div>
 
           {/* Sự kiện sắp tới — countdown + phase hành động */}
@@ -291,15 +305,27 @@ export default function DashboardClient({ canDesigns, canOrders, canVideos, isAd
               {brief.events.map((e) => {
                 const ph = PHASE_UI[e.phase] ?? PHASE_UI.radar;
                 const ideas = brief.brief?.eventIdeas?.find((x) => x.event.toLowerCase() === e.name.toLowerCase())?.ideas ?? [];
+                // v716 · card GỌN: icon chủ đề + 1 dòng tóm tắt; ý tưởng xoè khi bấm (đỡ chiếm giao diện)
+                const ek = "ev" + e.name, eOpen = !!xp[ek];
                 return (
-                  <div key={e.name} style={{ border: "1px solid var(--line)", borderRadius: 12, padding: "11px 13px", background: "#fff", borderTop: `3px solid ${ph.color}`, animation: e.phase === "lastcall" ? "fzGlow 1.8s ease-in-out infinite" : undefined }}>
-                    <div style={{ display: "flex", justifyContent: "space-between", alignItems: "baseline", gap: 8 }}>
-                      <div style={{ fontWeight: 800, fontSize: 13 }}>{e.name}</div>
-                      <div style={{ fontSize: 11.5, color: "var(--muted)", whiteSpace: "nowrap" }}>{e.date.slice(5)} · <b style={{ color: e.daysLeft <= 10 ? "var(--red)" : "var(--ink)" }}>{e.daysLeft}d</b></div>
+                  <div key={e.name} style={{ border: "1px solid var(--line)", borderRadius: 12, padding: "10px 12px", background: "#fff", borderTop: `3px solid ${ph.color}`, animation: e.phase === "lastcall" ? "fzGlow 1.8s ease-in-out infinite" : undefined }}>
+                    <div style={{ display: "flex", alignItems: "center", gap: 9 }}>
+                      <span style={{ width: 30, height: 30, borderRadius: 9, background: ph.color, display: "inline-flex", alignItems: "center", justifyContent: "center", flexShrink: 0 }}>
+                        <svg width="16" height="16" viewBox="0 0 24 24" fill="#fff"><path d={evIcon(e.name)} /></svg>
+                      </span>
+                      <div style={{ flex: 1, minWidth: 0 }}>
+                        <div style={{ fontWeight: 800, fontSize: 13, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{e.name}</div>
+                        <div style={{ fontSize: 10.5, color: "var(--muted)" }}>{e.date.slice(5)} · còn <b style={{ color: e.daysLeft <= 10 ? "var(--red)" : "var(--ink)" }}>{e.daysLeft} ngày</b> · <span style={{ color: ph.color, fontWeight: 700 }}>{ph.label}</span></div>
+                      </div>
+                      {ideas.length > 0 && (
+                        <button onClick={() => setXp((p) => ({ ...p, [ek]: !p[ek] }))}
+                          style={{ fontSize: 10, fontWeight: 700, border: "1px solid var(--line)", background: "#fff", color: "#3E7BD6", borderRadius: 999, padding: "2px 8px", cursor: "pointer", flexShrink: 0 }}>
+                          {eOpen ? "Thu gọn" : `${ideas.length} ý tưởng`}
+                        </button>
+                      )}
                     </div>
-                    <div style={{ display: "inline-block", fontSize: 10.5, fontWeight: 700, color: "#fff", background: ph.color, borderRadius: 999, padding: "1.5px 8px", margin: "5px 0 6px" }}>{ph.label}</div>
-                    <div style={{ fontSize: 11.5, color: "var(--muted)", lineHeight: 1.45 }}>{e.angle}</div>
-                    {ideas.length > 0 && (
+                    <div style={{ fontSize: 11, color: "var(--muted)", lineHeight: 1.45, marginTop: 6, display: "-webkit-box", WebkitLineClamp: eOpen ? 5 : 1, WebkitBoxOrient: "vertical" as const, overflow: "hidden" }}>{e.angle}</div>
+                    {eOpen && ideas.length > 0 && (
                       <div style={{ marginTop: 6, borderTop: "1px dashed var(--line)", paddingTop: 6 }}>
                         {ideas.slice(0, 3).map((i, k) => <div key={k} style={{ fontSize: 11.5, lineHeight: 1.45, padding: "1.5px 0 1.5px 8px", borderLeft: "2px solid var(--line)" }}>{i}</div>)}
                       </div>
@@ -313,26 +339,45 @@ export default function DashboardClient({ canDesigns, canOrders, canVideos, isAd
           {/* Trending — AI sinh hàng ngày, mỗi trend kèm ý tưởng thiết kế bám danh mục sản phẩm */}
           {brief.brief ? (
             <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(320px, 1fr))", gap: 10 }}>
-              {brief.brief.trends.map((tt, i) => (
-                <div key={i} style={{ border: "1px solid var(--line)", borderRadius: 12, padding: "12px 14px", background: "#fff" }}>
-                  <div style={{ fontWeight: 800, fontSize: 13, marginBottom: 4 }}>
-                    {tt.title}
-                    {/* v704 · trend lấy từ Google Trends thật → chip nguồn + volume (không emoji) */}
-                    {tt.source === "google" && <span style={{ marginLeft: 7, fontSize: 9.5, fontWeight: 700, color: "#3E7BD6", border: "1px solid rgba(62,123,214,.45)", borderRadius: 999, padding: "1px 7px", verticalAlign: "middle", whiteSpace: "nowrap" }}>Google Trends{tt.volume ? ` · ${tt.volume}` : ""}</span>}
+              {brief.brief.trends.map((tt, i) => {
+                // v716 · card GỌN có ẢNH: mô tả 2 dòng + 1 ý tưởng; bấm "Chi tiết" mới xoè hết
+                const tk2 = "tr" + i, tOpen = !!xp[tk2];
+                return (
+                <div key={i} style={{ border: "1px solid var(--line)", borderRadius: 12, padding: "10px 12px", background: "#fff" }}>
+                  <div style={{ display: "flex", gap: 10 }}>
+                    <div style={{ flex: 1, minWidth: 0 }}>
+                      <div style={{ fontWeight: 800, fontSize: 13, marginBottom: 3 }}>
+                        {tt.title}
+                        {tt.source === "google" && <span style={{ marginLeft: 7, fontSize: 9.5, fontWeight: 700, color: "#3E7BD6", border: "1px solid rgba(62,123,214,.45)", borderRadius: 999, padding: "1px 7px", verticalAlign: "middle", whiteSpace: "nowrap" }}>Google Trends{tt.volume ? ` · ${tt.volume}` : ""}</span>}
+                      </div>
+                      <div style={{ fontSize: 11.5, color: "var(--muted)", lineHeight: 1.45, display: "-webkit-box", WebkitLineClamp: tOpen ? 6 : 2, WebkitBoxOrient: "vertical" as const, overflow: "hidden" }}>{tt.what}</div>
+                    </div>
+                    {tt.img
+                      // eslint-disable-next-line @next/next/no-img-element
+                      ? <img src={tt.img} alt="" style={{ width: 48, height: 48, borderRadius: 10, objectFit: "cover", flexShrink: 0 }} />
+                      : <span style={{ width: 48, height: 48, borderRadius: 10, flexShrink: 0, display: "inline-flex", alignItems: "center", justifyContent: "center", background: "linear-gradient(135deg,#2F6BD8,#5A95EE)", color: "#fff" }}><IconTrendUp /></span>}
                   </div>
-                  <div style={{ fontSize: 12, color: "var(--muted)", lineHeight: 1.5, marginBottom: 6 }}>{tt.what}</div>
-                  {tt.products.length > 0 && (
-                    <div style={{ display: "flex", flexWrap: "wrap", gap: 4, marginBottom: 6 }}>
-                      {tt.products.map((p, k) => <span key={k} style={{ fontSize: 10.5, fontWeight: 600, border: "1px solid var(--line)", borderRadius: 999, padding: "1px 8px", color: "var(--muted)" }}>{p}</span>)}
+                  {!tOpen && tt.ideas[0] && <div style={{ fontSize: 11.5, lineHeight: 1.45, padding: "2px 0 2px 8px", borderLeft: "2px solid var(--line)", marginTop: 6, display: "-webkit-box", WebkitLineClamp: 1, WebkitBoxOrient: "vertical" as const, overflow: "hidden" }}>{tt.ideas[0]}</div>}
+                  {tOpen && (
+                    <div style={{ marginTop: 6 }}>
+                      {tt.products.length > 0 && (
+                        <div style={{ display: "flex", flexWrap: "wrap", gap: 4, marginBottom: 6 }}>
+                          {tt.products.map((p, k) => <span key={k} style={{ fontSize: 10.5, fontWeight: 600, border: "1px solid var(--line)", borderRadius: 999, padding: "1px 8px", color: "var(--muted)" }}>{p}</span>)}
+                        </div>
+                      )}
+                      {tt.ideas.map((idea, k) => <div key={k} style={{ fontSize: 12, lineHeight: 1.5, padding: "2px 0 2px 8px", borderLeft: "2px solid var(--line)", marginBottom: 2 }}>{idea}</div>)}
+                      {tt.keywords.length > 0 && <div style={{ fontSize: 11, color: "var(--faint)", marginTop: 6 }}>Từ khoá: {tt.keywords.join(" · ")}</div>}
                     </div>
                   )}
-                  {tt.ideas.map((idea, k) => <div key={k} style={{ fontSize: 12, lineHeight: 1.5, padding: "2px 0 2px 8px", borderLeft: "2px solid var(--line)", marginBottom: 2 }}>{idea}</div>)}
-                  {tt.keywords.length > 0 && <div style={{ fontSize: 11, color: "var(--faint)", marginTop: 6 }}>Keywords: {tt.keywords.join(" · ")}</div>}
+                  <button onClick={() => setXp((p) => ({ ...p, [tk2]: !p[tk2] }))}
+                    style={{ marginTop: 6, fontSize: 10, fontWeight: 700, border: "1px solid var(--line)", background: "#fff", color: "#3E7BD6", borderRadius: 999, padding: "2px 9px", cursor: "pointer" }}>
+                    {tOpen ? "Thu gọn" : `Chi tiết · ${tt.ideas.length} ý tưởng`}
+                  </button>
                 </div>
-              ))}
+              ); })}
             </div>
           ) : (
-            <div style={{ fontSize: 12.5, color: "var(--muted)" }}>Today&apos;s trend brief hasn&apos;t been generated yet — it runs automatically each day{isAdmin ? ", or click “↻ Refresh trends”." : "."}</div>
+            <div style={{ fontSize: 12.5, color: "var(--muted)" }}>Bản tin trend hôm nay chưa được tạo — hệ thống tự chạy mỗi ngày{isAdmin ? ", hoặc bấm “↻ Làm mới trend”." : "."}</div>
           )}
         </div>
       )}
