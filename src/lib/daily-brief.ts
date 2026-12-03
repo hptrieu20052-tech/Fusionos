@@ -112,7 +112,7 @@ export async function fetchGoogleTrends(): Promise<GTrendItem[]> {
   } catch { return []; }
 }
 
-export async function generateDailyBrief(events?: GiftEvent[]): Promise<DailyBrief> {
+export async function generateDailyBrief(events?: GiftEvent[], opts?: { timeoutMs?: number }): Promise<DailyBrief> {
   const date = todayUTC();
   const evs = (events ?? upcomingGiftEvents()).filter((e) => e.phase !== "radar").slice(0, 5);
   const model = BRIEF_MODEL();
@@ -144,7 +144,9 @@ export async function generateDailyBrief(events?: GiftEvent[]): Promise<DailyBri
   const j = await orChatJSON<{ trends?: BriefTrend[]; eventIdeas?: { event: string; ideas: string[] }[] }>(
     system, user,
     // v707 · plainFormat: Perplexity không nhận response_format json_object nữa (HTTP 400) — bỏ ép format
-    { model, maxTokens: 3500, temperature: 0.7, timeoutMs: 50000, plainFormat: true },
+    // v715 · timeout mặc định 50s CHỈ cho nút Refresh (route riêng maxDuration 60). Cron PHẢI truyền
+    // ngắn hơn — vụ 03/12: brief ở đầu tick ôm 50s → tick vượt trần 60s → Cloudflare 504.
+    { model, maxTokens: 3500, temperature: 0.7, timeoutMs: opts?.timeoutMs ?? 50000, plainFormat: true },
   );
 
   const clean = (a?: string[]) => (Array.isArray(a) ? a.filter((x) => typeof x === "string" && x.trim()).slice(0, 8) : []);
@@ -167,7 +169,7 @@ export async function generateDailyBrief(events?: GiftEvent[]): Promise<DailyBri
 }
 
 /** Gọi từ cron: hôm nay có file rồi → thôi (rẻ, 1 R2 GET); chưa có → generate (1 lần/ngày). */
-export async function ensureDailyBrief(): Promise<{ ok: boolean; cached?: boolean; trends?: number; error?: string }> {
+export async function ensureDailyBrief(opts?: { timeoutMs?: number }): Promise<{ ok: boolean; cached?: boolean; trends?: number; error?: string }> {
   const date = todayUTC();
   try {
     const buf = await readFile(keyFor(date));
@@ -175,7 +177,7 @@ export async function ensureDailyBrief(): Promise<{ ok: boolean; cached?: boolea
     if (Array.isArray(j?.trends) && j.trends.length) return { ok: true, cached: true, trends: j.trends.length };
   } catch { /* chưa có → generate */ }
   try {
-    const b = await generateDailyBrief();
+    const b = await generateDailyBrief(undefined, opts);
     return { ok: true, trends: b.trends.length };
   } catch (e) {
     return { ok: false, error: String((e as Error)?.message ?? e).slice(0, 200) };

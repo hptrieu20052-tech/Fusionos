@@ -58,8 +58,10 @@ async function tick(req: NextRequest) {
   // ---- 0. Daily Seller Brief (v696 · v714 dời lên ĐẦU) ----
   // 1 lần/ngày: có file hôm nay rồi = 1 R2 GET (~100ms). Chưa có → gọi AI (~20-40s): tick đó ingest
   // chịu thiệt một lượt, tick sau bù — còn hơn nằm cuối hàng không bao giờ được chạy như trước.
+  // v715 · ÉP TRẦN 35s cho call AI trong tick (mặc định 50s làm tick vượt 60s → 504). AI chậm hơn
+  // 35s thì bỏ lượt này, tick sau thử lại — brief trễ vài chục phút còn hơn sập cả tick.
   let dailyBrief: unknown = { skipped: "time budget" };
-  dailyBrief = await ensureDailyBrief();
+  dailyBrief = await ensureDailyBrief({ timeoutMs: 35000 });
 
   // ---- 1. Etsy: kéo đơn mới cho mọi store đã connect ----
   // v598 · store xoá mềm không sync nữa (dòng vẫn còn để giữ liên kết listing/đơn).
