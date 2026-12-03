@@ -300,6 +300,27 @@ export function extractPwTracking(obj: Record<string, unknown>): { tracking: str
     const nested = fromNode(it.tracking); if (nested) return nested;
     const flatItem = fromNode(it); if (flatItem) return flatItem;
   }
+  // 4) v713 · QUÉT SÂU toàn cây (depth ≤ 6) — Printway đổi schema liên tục (vụ 03/12: portal CÓ tracking,
+  // cost kéo về được từ CHÍNH response này mà tracking không bóc ra → field nằm ở wrapper mới kiểu
+  // shipments[]/fulfillments[]/orderitems[].trackings[]…). Node nào có field tracking-ish + GIÁ TRỊ
+  // trông như mã vận đơn thật (8-40 ký tự chữ-số) mới nhận — tránh vồ nhầm id nội bộ/URL/date.
+  const looksLikeTracking = (t: string) => /^[A-Za-z0-9-]{8,40}$/.test(t) && /\d/.test(t) && !/^\d{4}-\d{2}-\d{2}/.test(t);
+  const seen = new Set<unknown>();
+  const walk = (n: unknown, depth: number): { tracking: string; carrier: string; trackingUrl: string } | null => {
+    if (!n || typeof n !== "object" || depth > 6 || seen.has(n)) return null;
+    seen.add(n);
+    if (Array.isArray(n)) {
+      for (const x of n) { const r = walk(x, depth + 1); if (r) return r; }
+      return null;
+    }
+    const o = n as Record<string, unknown>;
+    const direct = fromNode(o);
+    if (direct && looksLikeTracking(direct.tracking)) return direct;
+    for (const k of Object.keys(o)) { const r = walk(o[k], depth + 1); if (r) return r; }
+    return null;
+  };
+  const deep = walk(d, 0);
+  if (deep) return deep;
   return { tracking: "", carrier: "", trackingUrl: "" };
 }
 
