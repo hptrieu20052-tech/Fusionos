@@ -13,7 +13,10 @@ import { FF_POLL_THROTTLE_MS } from "@/lib/fulfillers";
 // quét danh sách đơn 30 ngày gần nhất, khớp theo order_name (= externalFfId mà FUSION gửi
 // khi tạo đơn) hoặc pw_order_id, cập nhật trạng thái + tracking nếu webhook bị lỡ.
 // Throttle theo fulfiller (credentials.printwaySyncAt) để gọi từ UI không spam API (rate 50req/3s).
-export async function syncPrintway(opts: { force?: boolean } = {}) {
+export async function syncPrintway(opts: { force?: boolean; budgetMs?: number } = {}) {
+  // v721 · NGÂN SÁCH CỨNG: vòng cost + cân sổ trước đây chạy KHÔNG trần trên hàng nghìn đơn mở
+  // → một mình Printway cũng thủng 60s (504 cả khi ?force=1 chỉ chạy nó). Mặc định 45s; cron truyền ngắn hơn.
+  const hardStop = Date.now() + (opts.budgetMs ?? 45000);
   const fulfillers = await db.select().from(schema.fulfillers);
   const pws = fulfillers.filter((f) => f.name.toLowerCase().includes("printway"));
   let updated = 0, checked = 0, skipped = 0, costed = 0;
@@ -46,6 +49,7 @@ export async function syncPrintway(opts: { force?: boolean } = {}) {
     try {
       // Kéo tối đa 4 trang x 50 đơn (đủ cho 30 ngày vận hành thường)
       for (let page = 1; page <= 4; page++) {
+        if (Date.now() > hardStop - 8000) break; // chừa chỗ cho detail/cost
         const { items } = await listPrintwayOrders({ accessToken: token, endpoint: ff.apiEndpoint }, { page, limit: 50 });
         if (!items.length) break;
         for (const it of items) {
@@ -84,10 +88,19 @@ export async function syncPrintway(opts: { force?: boolean } = {}) {
     // v357 · BỎ giới hạn cứng 25 (gây "đói" đơn mới khi tồn nhiều đơn chưa tracking → đơn cũ chiếm 25 chỗ đầu,
     // đơn mới không bao giờ tới lượt). Quét TẤT CẢ đơn còn mở chưa tracking, ƯU TIÊN MỚI NHẤT (pushedAt desc),
     // dừng khi gần hết thời gian (route maxDuration 60s) + nghỉ 70ms/call cho an toàn rate limit (50 req/3s).
-    const noTrack = open
+    let noTrack = open
       .filter((x) => !x.tracking && !gotTracking.has(x.id) && x.externalFfId && !x.externalFfId.startsWith("SIM-"))
       .sort((a, b) => (b.pushedAt?.getTime() ?? 0) - (a.pushedAt?.getTime() ?? 0));
-    const trackDeadline = Date.now() + 30_000; // chừa thời gian cho vòng cost + budget cron (maxDuration 60s)
+    // v721 · XOAY VÒNG: trước đây luôn quét từ MỚI NHẤT → vài chục đơn vừa đẩy (chưa in, chưa thể có
+    // tracking) chiếm đầu hàng MỌI lượt, đơn cũ đã in xong không bao giờ tới lượt (vụ BLUESUN22 kẹt 4h+).
+    // Giữ 10 đơn mới nhất + phần còn lại xoay theo khung 10 phút → lượt sau quét tiếp nhóm sau.
+    if (noTrack.length > 12) {
+      const head = noTrack.slice(0, 10);
+      const rest = noTrack.slice(10);
+      const off = Math.floor(Date.now() / 600000) % rest.length;
+      noTrack = head.concat(rest.slice(off), rest.slice(0, off));
+    }
+    const trackDeadline = Math.min(Date.now() + 30_000, hardStop - 10_000); // chừa chỗ cost + trả response
     let trackLeft = 0;
     for (let ti = 0; ti < noTrack.length; ti++) {
       const x = noTrack[ti];
@@ -123,6 +136,7 @@ export async function syncPrintway(opts: { force?: boolean } = {}) {
     // Giá chỉ chốt sau khi đơn được PAID bên Printway, nên phải quét lại (không chỉ lúc đẩy).
     const noCost = open.filter((x) => Number(x.cost ?? 0) <= 0).slice(0, 25); // chặn 25 đơn/lần (rate 50req/3s)
     for (const x of noCost) {
+      if (Date.now() > hardStop - 4000) break; // v721 · hết ngân sách → lượt sau quét tiếp
       try {
         if (await syncPrintwayCost({ accessToken: token, endpoint: ff.apiEndpoint }, x)) costed++;
       } catch (e) {
@@ -131,6 +145,7 @@ export async function syncPrintway(opts: { force?: boolean } = {}) {
     }
     // Đơn ĐÃ có cost nhưng bút toán có thể thiếu/lệch (bị xoá khi undo push) → cân lại sổ, KHÔNG gọi API.
     for (const x of open.filter((x) => Number(x.cost ?? 0) > 0)) {
+      if (Date.now() > hardStop) break; // v721 · cân sổ là việc nền, không được kéo sập function
       await rebalanceOrderCost(x.orderId, `Printway · ${x.externalFfId ?? ""} — cost sync`);
     }
   }

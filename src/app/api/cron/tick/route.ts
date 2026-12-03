@@ -327,7 +327,7 @@ async function tick(req: NextRequest) {
   try { results.pagePosts = await processPagePostQueue(); }
   catch (e) { results.pagePosts = { ok: false, error: String((e as Error)?.message ?? e).slice(0, 160) }; }
   const jobs: Array<{ key: string; run: () => Promise<unknown> }> = [
-    { key: "printway", run: () => syncPrintway({ force: false }) },
+    { key: "printway", run: () => syncPrintway({ force: false, budgetMs: Math.max(6000, deadline - Date.now() - 2000) }) },
     { key: "printify", run: () => syncPrintify({ force: false }) },
     { key: "onosWem", run: () => syncOnosWem({ force: false }) },
     // v392/v393: kéo mail các hộp thư support (IMAP) về /support-email — tự bỏ qua nếu chưa cấu hình.

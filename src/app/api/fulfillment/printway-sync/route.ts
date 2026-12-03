@@ -7,6 +7,10 @@ import { syncPrintway } from "@/lib/printway-sync";
 import { syncPrintify } from "@/lib/printify-sync";
 import { syncOnosWem } from "@/lib/onos-wem-sync";
 import { getPrintwayOrderDetail, extractPwCost, extractPwTracking } from "@/lib/printway-api";
+import { markShippedOnTracking } from "@/lib/order-status";
+import { autoPushEtsyTracking } from "@/lib/etsy-tracking";
+import { autoPushTiktokTracking } from "@/lib/tiktok-tracking";
+import { autoPushShopifyTracking } from "@/lib/shopify";
 import { pwCredOf } from "@/lib/printway-cost";
 
 export const dynamic = "force-dynamic";
@@ -28,7 +32,7 @@ export async function POST(req: NextRequest) {
   const started = Date.now();
   const fail = (e: unknown) => ({ ok: false, updated: 0, errors: [String((e as Error)?.message ?? e)] });
   const skippedBudget = { ok: false, updated: 0, errors: ["skipped (time budget) — bấm Sync lần nữa"] };
-  const printway = await syncPrintway({ force }).catch(fail);
+  const printway = await syncPrintway({ force, budgetMs: 35000 }).catch(fail);
   const printify = Date.now() - started < 35000 ? await syncPrintify({ force }).catch(fail) : skippedBudget;
   const others = Date.now() - started < 45000 ? await syncOnosWem({ force }).catch(fail) : skippedBudget;
   const updated = (printway.updated ?? 0) + (printify.updated ?? 0) + (others.updated ?? 0);
@@ -55,7 +59,7 @@ export async function GET(req: NextRequest) {
     const ffSel = (req.nextUrl.searchParams.get("ff") ?? "printway").toLowerCase();
     const result = ffSel === "printify" ? await syncPrintify({ force: true }).catch(fail)
       : ffSel === "onos" ? await syncOnosWem({ force: true }).catch(fail)
-      : await syncPrintway({ force: true }).catch(fail);
+      : await syncPrintway({ force: true, budgetMs: 45000 }).catch(fail);
     return NextResponse.json({ ok: true, forced: ffSel, result });
   }
 
@@ -78,11 +82,27 @@ export async function GET(req: NextRequest) {
   const pwOrderId = ffo.externalFfId && /^PW/i.test(ffo.externalFfId) ? ffo.externalFfId : undefined;
 
   const detail = await getPrintwayOrderDetail(cred, { pwOrderId, orderName }).catch((e) => ({ error: String((e as Error)?.message ?? e) }));
+  const tk = extractPwTracking(detail as Record<string, unknown>);
+  // v721 · ?apply=1: GHI THẲNG tracking bóc được vào đơn (giải cứu 1 đơn kẹt mà khỏi chờ cả hàng đợi)
+  // + tự đẩy lên sàn như poll bình thường. Chỉ ghi khi bóc được mã.
+  let applied: Record<string, unknown> | null = null;
+  if (req.nextUrl.searchParams.get("apply") === "1" && tk.tracking) {
+    await db.update(schema.fulfillmentOrders).set({
+      trackingNumber: tk.tracking, trackingCarrier: tk.carrier || null,
+      trackingUrl: tk.trackingUrl || null, trackingSyncedAt: new Date(),
+    }).where(eq(schema.fulfillmentOrders.id, ffo.id));
+    await markShippedOnTracking(ffo.orderId);
+    await autoPushEtsyTracking(ffo.orderId);
+    await autoPushTiktokTracking(ffo.orderId);
+    await autoPushShopifyTracking(ffo.orderId);
+    applied = { saved: true, tracking: tk.tracking };
+  }
   return NextResponse.json({
     ok: true,
     sentAs: { pw_order_id: pwOrderId ?? null, order_name: orderName ?? null },
     parsed: extractPwCost(detail as Record<string, unknown>),
-    tracking: extractPwTracking(detail as Record<string, unknown>), // v356 · để soi tracking bóc được đúng chưa
+    tracking: tk,
+    applied,
     detail,
   });
 }
