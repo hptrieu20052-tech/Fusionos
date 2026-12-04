@@ -273,10 +273,10 @@ export default function DashboardClient({ canDesigns, canOrders, canVideos, isAd
                       )}
                       {x.source && <div style={{ fontSize: 10.5, color: "var(--faint)", marginTop: 2 }}>{x.source}</div>}
                     </div>
-                    {x.img && (
+                    {x.img
                       // eslint-disable-next-line @next/next/no-img-element
-                      <img src={x.img} alt="" style={{ width: 56, height: 56, borderRadius: 10, objectFit: "cover", flexShrink: 0 }} />
-                    )}
+                      ? <img src={x.img} alt="" style={{ width: 56, height: 56, borderRadius: 10, objectFit: "cover", flexShrink: 0 }} />
+                      : <span style={{ width: 56, height: 56, borderRadius: 10, flexShrink: 0, display: "inline-flex", alignItems: "center", justifyContent: "center", background: "linear-gradient(135deg,#2F6BD8,#5A95EE)", color: "#fff" }}><IconTrendUp /></span>}
                   </a>
                 ))}
               </div>

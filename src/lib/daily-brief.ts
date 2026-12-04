@@ -79,6 +79,26 @@ export async function fetchTrendingNowRaw(hours: number): Promise<string> {
 // (AF_initDataCallback ds:0) — giải mã bằng trình duyệt tích hợp 04/12: data[1] = ~470 trend của
 // khung giờ, ĐÚNG THỨ TỰ app, item[0]=query, item[6]=TỔNG lượt tìm (200000 → "200K+").
 // batchexecute i0OFE đã bị Google khai tử (trả lỗi [7]) — không dùng nữa.
+// v724 · TIN theo TỪNG từ khoá qua Google News RSS (chính chủ, không key) — nguồn nhúng của trang
+// Trends không mang tin/ảnh, RSS trending chỉ phủ ~20 trend đang nổi → top trend lớn bị trống tin.
+export async function fetchNewsHeadline(q: string): Promise<{ title: string; source: string } | null> {
+  try {
+    const r = await fetch(`https://news.google.com/rss/search?q=${encodeURIComponent(q)}&hl=en-US&gl=US&ceid=US:en`, {
+      headers: { "User-Agent": "Mozilla/5.0 (compatible; FusionOS/1.0)" }, signal: AbortSignal.timeout(4000),
+    });
+    if (!r.ok) return null;
+    const xml = await r.text();
+    const item = xml.split("<item>")[1];
+    if (!item) return null;
+    const g = (t: string) => { const m = item.match(new RegExp("<" + t + "[^>]*>([\\s\\S]*?)</" + t + ">")); return m ? m[1].replace(/<!\[CDATA\[|\]\]>/g, "").trim() : ""; };
+    const raw = g("title");
+    const source = g("source");
+    // Google News ghép " - Nguồn" vào cuối title → cắt ra
+    const title = source && raw.endsWith(" - " + source) ? raw.slice(0, -(" - " + source).length) : raw;
+    return title ? { title, source } : null;
+  } catch { return null; }
+}
+
 export async function fetchTrendingEmbed(hours: number): Promise<GTrendItem[]> {
   try {
     const h = [4, 24, 48, 168].indexOf(hours) >= 0 ? hours : 24;

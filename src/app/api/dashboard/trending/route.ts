@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { getSession } from "@/lib/auth";
-import { fetchGoogleTrends, fetchTrendingEmbed, fetchTrendingNowRaw, viTranslate } from "@/lib/daily-brief";
+import { fetchGoogleTrends, fetchTrendingEmbed, fetchTrendingNowRaw, fetchNewsHeadline, viTranslate } from "@/lib/daily-brief";
 
 export const dynamic = "force-dynamic";
 export const maxDuration = 15;
@@ -41,6 +41,12 @@ export async function GET(req: NextRequest) {
       return r ? { ...x, news: r.news, img: r.img ?? null, source: r.source } : x;
     });
   }
+  // v724 · top 12 item còn trống tin → hỏi Google News RSS theo từng từ khoá (song song, 4s timeout)
+  const need = items.filter((x) => !x.news.length).slice(0, 12);
+  await Promise.all(need.map(async (x) => {
+    const n = await fetchNewsHeadline(x.q);
+    if (n) { x.news = [n.title]; if (!x.source) x.source = n.source; }
+  }));
   // v717 · user chốt: TIN hiển thị bằng tiếng Việt (tên trend giữ tiếng Anh — là từ khoá để search).
   if (items.length) {
     const tr = await viTranslate(items.map((x) => x.news[0] ?? ""));

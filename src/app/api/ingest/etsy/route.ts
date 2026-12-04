@@ -25,7 +25,7 @@ export async function POST(req: NextRequest) {
   const token = auth.replace(/^Bearer\s+/i, "").trim();
   if (!token) return json({ ok: false, error: "missing token" }, 401);
 
-  const [store] = await db.select({ id: schema.stores.id, sellerId: schema.stores.sellerId, fx: schema.stores.fxRate, name: schema.stores.name })
+  const [store] = await db.select({ id: schema.stores.id, sellerId: schema.stores.sellerId, fx: schema.stores.fxRate, name: schema.stores.name, currency: schema.stores.currency })
     .from(schema.stores).where(eq(schema.stores.ingestToken, token)).limit(1);
   if (!store) return json({ ok: false, error: "invalid token" }, 401);
 

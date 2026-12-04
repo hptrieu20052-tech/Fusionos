@@ -20,7 +20,7 @@ export type InOrder = {
   utmSource?: string; utmMedium?: string; utmCampaign?: string; // quy đơn về video × kênh (Shopify landing_site)
   items?: InItem[];
 };
-export type IngestStore = { id: string; sellerId: string | null; fx: unknown; name: string };
+export type IngestStore = { id: string; sellerId: string | null; fx: unknown; name: string; currency?: string | null };
 
 // Decode HTML entity NGAY KHI LƯU (Etsy trả "3&quot;") → đơn mới sạch trong DB,
 // và file đẩy sang nhà in cũng không dính chuỗi rác.
@@ -36,6 +36,23 @@ const cleanState = (v: unknown) => { const x = s(v); return x && ORDER_STATUS_WO
 // orderedAt = NGÀY KÉO ĐƠN (thời điểm ingest) để mọi thống kê tính theo ngày kéo.
 export async function insertEtsyOrders(store: IngestStore, orders: InOrder[], source: "extension" | "api" = "api", platform: "etsy" | "tiktok" | "shopify" | "shopbase" | "woocommerce" = "etsy") {
   const fx = Number(store.fx) > 0 ? Number(store.fx) : 1;
+  // v724 · LƯỚI ĐỠ DẤU PHẨY EU (vụ JuliaArtsShop 04/12: €18,60 → bot báo $1,860): máy nào còn chạy
+  // extension CŨ sẽ parse "18,60" thành 1860. Dấu vết đặc trưng: store ngoại tệ (≠USD) + total SỐ
+  // NGUYÊN ≥ 500 (đơn POD thật hiếm khi chẵn tròn ≥500) → chia 100 TOÀN BỘ tiền của đơn (total/fee/
+  // giá item) cho nhất quán. Extension đã vá parser (v698-ext) nhưng server PHẢI tự vệ — không thể
+  // trông chờ mọi máy nhớ reload. Nếu một ngày có đơn thật ≥$500 chẵn tròn qua extension: số hiện
+  // ÷100, admin thấy lệch sửa tay 1 đơn — rẻ hơn nhiều so với thổi ×100 phá Finance cả store.
+  const curr = String(store.currency ?? "").toUpperCase();
+  if (source === "extension" && curr && curr !== "USD") {
+    for (const o of orders) {
+      const t = num(o.total);
+      if (t >= 500 && Number.isInteger(t)) {
+        o.total = t / 100;
+        if (num(o.fee) > 0) o.fee = num(o.fee) / 100;
+        for (const it of o.items ?? []) if (num(it.price) > 0) it.price = num(it.price) / 100;
+      }
+    }
+  }
   // Phí sàn: API đơn của Etsy/TikTok KHÔNG kèm phí (chỉ có khi quyết toán) → ước tính theo % của shop.
   const feePct = await storeFeePct(store.id);
   let created = 0, skipped = 0;

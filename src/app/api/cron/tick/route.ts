@@ -67,7 +67,7 @@ async function tick(req: NextRequest) {
   // v598 · store xoá mềm không sync nữa (dòng vẫn còn để giữ liên kết listing/đơn).
   const stores = await db.select({
     id: schema.stores.id, sellerId: schema.stores.sellerId, fx: schema.stores.fxRate,
-    name: schema.stores.name, c: schema.stores.apiCredentials,
+    name: schema.stores.name, c: schema.stores.apiCredentials, currency: schema.stores.currency,
   }).from(schema.stores).where(ne(schema.stores.status, "deleted" as never));
 
   // v714 · XOAY VÒNG store theo khung 10 phút — ingest bị cắt ở 25s thì tick sau nhóm store cuối
@@ -89,7 +89,7 @@ async function tick(req: NextRequest) {
       // Cron chạy dày → chỉ cần 60 receipt gần nhất mỗi vòng; dedupe DB lo phần còn lại
       const receipts = await fetchReceipts(cfg, 60);
       const orders = receipts.map(normalizeReceipt).filter((o) => o.externalId);
-      const r = await insertEtsyOrders({ id: st.id, sellerId: st.sellerId, fx: st.fx, name: st.name }, orders, "api");
+      const r = await insertEtsyOrders({ id: st.id, sellerId: st.sellerId, fx: st.fx, name: st.name, currency: st.currency }, orders, "api");
       etsy.push({ store: st.name, ok: true, received: orders.length, ...r });
     } catch (e) {
       etsy.push({ store: st.name, ok: false, error: String((e as Error)?.message ?? e).slice(0, 160) });
@@ -106,7 +106,7 @@ async function tick(req: NextRequest) {
       const cfg = await ttGetValidCfg(st.id, cred);
       const raw = await ttSearchOrders(cfg, { pageSize: 50 });
       const orders = raw.map(ttNormalizeOrder).filter((o) => o.externalId);
-      const r = await insertEtsyOrders({ id: st.id, sellerId: st.sellerId, fx: st.fx, name: st.name }, orders, "api", "tiktok");
+      const r = await insertEtsyOrders({ id: st.id, sellerId: st.sellerId, fx: st.fx, name: st.name, currency: st.currency }, orders, "api", "tiktok");
       tiktok.push({ store: st.name, ok: true, received: orders.length, ...r });
     } catch (e) {
       tiktok.push({ store: st.name, ok: false, error: String((e as Error)?.message ?? e).slice(0, 160) });
@@ -127,7 +127,7 @@ async function tick(req: NextRequest) {
       const raw = await fetchShopBaseOrders(cred!, { createdMin: new Date(base).toISOString(), maxPages: 4 });
       const orders = raw.map(normalizeShopBaseOrder).filter((o) => o.externalId);
       const r = orders.length
-        ? await insertEtsyOrders({ id: st.id, sellerId: st.sellerId, fx: st.fx, name: st.name }, orders, "api", "shopbase")
+        ? await insertEtsyOrders({ id: st.id, sellerId: st.sellerId, fx: st.fx, name: st.name, currency: st.currency }, orders, "api", "shopbase")
         : { created: 0, updated: 0, skipped: 0, errors: [] as string[] };
       await touchShopBaseSync(st.id);
       shopbase.push({ store: st.name, ok: true, received: orders.length, created: r.created, updated: r.updated, skipped: r.skipped });
@@ -150,7 +150,7 @@ async function tick(req: NextRequest) {
       const orders = raw.map(normalizeWooOrder).filter((o) => o.externalId);
       // v564 · LUÔN gọi insertEtsyOrders (kể cả 0 đơn mới) — bên trong có backfill seller cho đơn Woo cũ
       // trống seller; trước đây bị gác sau "orders.length" nên store vắng đơn thì backfill không bao giờ chạy.
-      const r = await insertEtsyOrders({ id: st.id, sellerId: st.sellerId, fx: st.fx, name: st.name }, orders, "api", "woocommerce");
+      const r = await insertEtsyOrders({ id: st.id, sellerId: st.sellerId, fx: st.fx, name: st.name, currency: st.currency }, orders, "api", "woocommerce");
       // v565 · backfill ảnh item cho đơn cũ thiếu image_url (kéo về trước v561, ngoài cửa sổ sync)
       const bi = await backfillWooItemImages(st.id, cred!).catch(() => ({ scanned: 0, filled: 0 }));
       await touchWooSync(st.id);
