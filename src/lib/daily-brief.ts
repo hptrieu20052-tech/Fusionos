@@ -75,6 +75,33 @@ export async function fetchTrendingNowRaw(hours: number): Promise<string> {
   } catch (e) { return "ERR: " + String((e as Error)?.message ?? e); }
 }
 
+// v723 · NGUỒN CHUẨN khớp app Thịnh hành 100%: trang /trending NHÚNG SẴN dữ liệu trong HTML
+// (AF_initDataCallback ds:0) — giải mã bằng trình duyệt tích hợp 04/12: data[1] = ~470 trend của
+// khung giờ, ĐÚNG THỨ TỰ app, item[0]=query, item[6]=TỔNG lượt tìm (200000 → "200K+").
+// batchexecute i0OFE đã bị Google khai tử (trả lỗi [7]) — không dùng nữa.
+export async function fetchTrendingEmbed(hours: number): Promise<GTrendItem[]> {
+  try {
+    const h = [4, 24, 48, 168].indexOf(hours) >= 0 ? hours : 24;
+    const res = await fetch(`https://trends.google.com/trending?geo=US&hours=${h}&hl=en-US`, {
+      headers: { "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0.0.0 Safari/537.36" },
+      signal: AbortSignal.timeout(9000),
+    });
+    if (!res.ok) return [];
+    const html = await res.text();
+    const m = html.match(/AF_initDataCallback\(\{key: 'ds:0'[\s\S]*?data:(\[[\s\S]*?\]), sideChannel/);
+    if (!m) return [];
+    const data = JSON.parse(m[1]) as unknown[];
+    const list = Array.isArray(data?.[1]) ? (data[1] as unknown[][]) : [];
+    const out: GTrendItem[] = [];
+    for (const it of list.slice(0, 25)) {
+      const q = typeof it?.[0] === "string" ? (it[0] as string).trim() : "";
+      if (!q) continue;
+      out.push({ q, traffic: fmtVol(Number(it?.[6])), news: [], img: null, source: "" });
+    }
+    return out;
+  } catch { return []; }
+}
+
 export async function fetchTrendingNow(hours: number): Promise<GTrendItem[]> {
   try {
     const h = [4, 24, 48, 168].indexOf(hours) >= 0 ? hours : 24;
