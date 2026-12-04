@@ -8,6 +8,9 @@ type Data = { buckets: string[]; teams: Team[]; totals: { orders: number; items:
 const PALETTE = ["#1D5FAE", "#E0A45E", "#5FAE87", "#D583AB", "#9D89D4", "#CE7B7B"];
 
 const money = (n: number) => "$" + (Math.round(n * 100) / 100).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+// v728 · nhãn ĐỈNH CỘT viết tắt ($28.8K) cho đỡ tràn/đè nhau (user chốt 05-12) — số đầy đủ
+// vẫn hiện ở tổng trên đầu, tooltip và bảng xếp hạng cột phải.
+const moneyK = (n: number) => n >= 1000000 ? `$${(n / 1000000).toFixed(2)}M` : n >= 1000 ? `$${(n / 1000).toFixed(1)}K` : `$${Math.round(n)}`;
 
 type RangeProps = { range: string; from?: string; to?: string; title?: string };
 export default function TeamReport({ range, from, to, title }: RangeProps) {
@@ -57,7 +60,7 @@ export default function TeamReport({ range, from, to, title }: RangeProps) {
             return (
               <div key={bi} style={{ flex: "1 1 0", minWidth: 0, display: "flex", flexDirection: "column", alignItems: "center", justifyContent: "flex-end", height: "100%" }}
                 onMouseEnter={(e) => setTip({ x: e.clientX, y: e.clientY, bi })} onMouseLeave={() => setTip(null)}>
-                <div style={{ fontSize: 10.5, fontWeight: 700, marginBottom: 3, whiteSpace: "nowrap", overflow: "visible" }}>{t ? (metric === "r" ? money(t) : t) : ""}</div>
+                <div style={{ fontSize: 10.5, fontWeight: 700, marginBottom: 3, whiteSpace: "nowrap", overflow: "visible" }}>{t ? (metric === "r" ? moneyK(t) : t) : ""}</div>
                 <div style={{ width: "100%", maxWidth: 44, height: Math.max((t / max) * H, t ? 3 : 0), display: "flex", flexDirection: "column-reverse", borderRadius: 6, overflow: "hidden" }}>
                   {teams.map((s, si) => {
                     const v = s.daily[bi][metric];

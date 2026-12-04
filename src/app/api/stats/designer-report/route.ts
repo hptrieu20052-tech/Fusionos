@@ -116,13 +116,24 @@ export async function GET(req: NextRequest) {
     const x = dmap.get(pk(r.pid)); if (x) { x.avgScore = Number(r.score); x.reviews = r.reviews; }
   }
   for (const r of vidCounts.rows as { pid: string; n: number }[]) { ensure(r.pid).videos += r.n; }
-  // Bổ sung tên cho người chỉ có sale (không có design mới trong kỳ) — bỏ qua khoá "(chưa gán)" (không phải uuid)
-  const missing = Array.from(dmap.values()).filter((x) => !x.name && x.id !== "unassigned").map((x) => x.id);
-  if (missing.length) {
-    // v475 · FIX lỗi "malformed array literal" / "cannot cast type record to uuid[]": KHÔNG nhúng mảng JS
-    // thẳng vào sql`ANY(${arr}::uuid[])` (drizzle bung thành ($1,$2) = record). Dùng IN (...) như inD.
-    const names = await db.execute(sql`SELECT id, full_name FROM users WHERE id IN (${sql.join(missing.map((x) => sql`${x}::uuid`), sql`, `)})`);
-    for (const n of names.rows as { id: string; full_name: string }[]) { const x = dmap.get(n.id); if (x) x.name = n.full_name; }
+  // v727 · lấy META user cho MỌI id (tên + status + role) thay vì chỉ tên-còn-thiếu, để:
+  // (1) ẨN tài khoản đã nghỉ/khoá — user chốt 05-12 "Không show số liệu của những tài khoản đã
+  //     inactive" (giống Leaderboard); áp dụng cho CẢ Designer lẫn Creator report.
+  // (2) by=content CHỈ giữ role 'content' — seller từng lọt vào Creator report (Quang Trường,
+  //     Việt Na) vì video đếm theo coalesce(creator_id, uploaded_by) dính người upload hộ.
+  // (Dùng IN (...) chứ không ANY(...::uuid[]) — xem v475.)
+  const ids = Array.from(dmap.keys()).filter((x) => x !== "unassigned");
+  if (ids.length) {
+    const meta = await db.execute(sql`SELECT id, full_name, status, role FROM users WHERE id IN (${sql.join(ids.map((x) => sql`${x}::uuid`), sql`, `)})`);
+    const mmap = new Map<string, { full_name: string; status: string; role: string }>();
+    for (const r of meta.rows as { id: string; full_name: string; status: string; role: string }[]) mmap.set(r.id, r);
+    for (const x of Array.from(dmap.values())) {
+      if (x.id === "unassigned") continue;
+      const m = mmap.get(x.id);
+      if (!m) continue;
+      if (!x.name) x.name = m.full_name;
+      if (m.status === "leave" || m.status === "disabled" || (by === "content" && m.role !== "content")) dmap.delete(x.id);
+    }
   }
 
   // KPI 40/30/30: sản lượng (points chuẩn hoá) · chất lượng (điểm review, mặc định 5 nếu chưa chấm) · kinh doanh (đơn phát sinh chuẩn hoá)
