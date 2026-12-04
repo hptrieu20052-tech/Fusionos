@@ -299,67 +299,70 @@ export default function DashboardClient({ canDesigns, canOrders, canVideos, isAd
             {isAdmin && <button className="btn" style={{ fontSize: 12, padding: "4px 10px" }} disabled={briefBusy} onClick={regenBrief}>{briefBusy ? "Đang tạo…" : "↻ Làm mới trend"}</button>}
           </div>
 
-          {/* Sự kiện sắp tới — countdown + phase hành động */}
+          {/* v726 · user chốt "thiết kế lại gọn hơn": sự kiện = 1 HÀNG PILL mỏng, bấm pill mới xoè
+              card chi tiết (ngày + angle + ý tưởng) ngay bên dưới — 3 card cao thành 1 hàng ~34px */}
           {brief.events.length > 0 && (
-            <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(250px, 1fr))", gap: 10, marginBottom: brief.brief ? 14 : 0 }}>
+            <div style={{ marginBottom: brief.brief ? 12 : 0 }}>
+              <div style={{ display: "flex", flexWrap: "wrap", gap: 6 }}>
+                {brief.events.map((e) => {
+                  const ph = PHASE_UI[e.phase] ?? PHASE_UI.radar;
+                  const ek = "ev" + e.name, eOpen = !!xp[ek];
+                  return (
+                    <button key={e.name} onClick={() => setXp((p) => ({ ...p, [ek]: !p[ek] }))}
+                      style={{ display: "inline-flex", alignItems: "center", gap: 7, border: eOpen ? `1.5px solid ${ph.color}` : "1px solid var(--line)", background: "#fff", borderRadius: 999, padding: "3px 11px 3px 4px", cursor: "pointer", animation: e.phase === "lastcall" ? "fzGlow 1.8s ease-in-out infinite" : undefined }}>
+                      <span style={{ width: 22, height: 22, borderRadius: 999, background: ph.color, display: "inline-flex", alignItems: "center", justifyContent: "center", flexShrink: 0 }}>
+                        <svg width="12" height="12" viewBox="0 0 24 24" fill="#fff"><path d={evIcon(e.name)} /></svg>
+                      </span>
+                      <span style={{ fontWeight: 800, fontSize: 12 }}>{e.name}</span>
+                      <span style={{ fontSize: 10.5, color: "var(--muted)" }}>còn <b style={{ color: e.daysLeft <= 10 ? "var(--red)" : "var(--ink)" }}>{e.daysLeft} ngày</b></span>
+                      <span style={{ fontSize: 10, color: ph.color, fontWeight: 700 }}>{ph.label}</span>
+                    </button>
+                  );
+                })}
+              </div>
               {brief.events.map((e) => {
+                if (!xp["ev" + e.name]) return null;
                 const ph = PHASE_UI[e.phase] ?? PHASE_UI.radar;
                 const ideas = brief.brief?.eventIdeas?.find((x) => x.event.toLowerCase() === e.name.toLowerCase())?.ideas ?? [];
-                // v716 · card GỌN: icon chủ đề + 1 dòng tóm tắt; ý tưởng xoè khi bấm (đỡ chiếm giao diện)
-                const ek = "ev" + e.name, eOpen = !!xp[ek];
                 return (
-                  <div key={e.name} style={{ border: "1px solid var(--line)", borderRadius: 12, padding: "10px 12px", background: "#fff", borderTop: `3px solid ${ph.color}`, animation: e.phase === "lastcall" ? "fzGlow 1.8s ease-in-out infinite" : undefined }}>
-                    <div style={{ display: "flex", alignItems: "center", gap: 9 }}>
-                      <span style={{ width: 30, height: 30, borderRadius: 9, background: ph.color, display: "inline-flex", alignItems: "center", justifyContent: "center", flexShrink: 0 }}>
-                        <svg width="16" height="16" viewBox="0 0 24 24" fill="#fff"><path d={evIcon(e.name)} /></svg>
-                      </span>
-                      <div style={{ flex: 1, minWidth: 0 }}>
-                        <div style={{ fontWeight: 800, fontSize: 13, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{e.name}</div>
-                        <div style={{ fontSize: 10.5, color: "var(--muted)" }}>{e.date.slice(5)} · còn <b style={{ color: e.daysLeft <= 10 ? "var(--red)" : "var(--ink)" }}>{e.daysLeft} ngày</b> · <span style={{ color: ph.color, fontWeight: 700 }}>{ph.label}</span></div>
-                      </div>
-                      {ideas.length > 0 && (
-                        <button onClick={() => setXp((p) => ({ ...p, [ek]: !p[ek] }))}
-                          style={{ fontSize: 10, fontWeight: 700, border: "1px solid var(--line)", background: "#fff", color: "#3E7BD6", borderRadius: 999, padding: "2px 8px", cursor: "pointer", flexShrink: 0 }}>
-                          {eOpen ? "Thu gọn" : `${ideas.length} ý tưởng`}
-                        </button>
-                      )}
-                    </div>
-                    <div style={{ fontSize: 11, color: "var(--muted)", lineHeight: 1.45, marginTop: 6, display: "-webkit-box", WebkitLineClamp: eOpen ? 5 : 1, WebkitBoxOrient: "vertical" as const, overflow: "hidden" }}>{e.angle}</div>
-                    {eOpen && ideas.length > 0 && (
-                      <div style={{ marginTop: 6, borderTop: "1px dashed var(--line)", paddingTop: 6 }}>
-                        {ideas.slice(0, 3).map((i, k) => <div key={k} style={{ fontSize: 11.5, lineHeight: 1.45, padding: "1.5px 0 1.5px 8px", borderLeft: "2px solid var(--line)" }}>{i}</div>)}
-                      </div>
-                    )}
+                  <div key={"d" + e.name} style={{ marginTop: 8, border: "1px solid var(--line)", borderLeft: `3px solid ${ph.color}`, borderRadius: 10, padding: "8px 12px", background: "#fff" }}>
+                    <div style={{ fontSize: 11, color: "var(--muted)", marginBottom: 3 }}><b style={{ color: "var(--ink)" }}>{e.name}</b> · {e.date.slice(5)} · còn <b style={{ color: e.daysLeft <= 10 ? "var(--red)" : "var(--ink)" }}>{e.daysLeft} ngày</b> · <span style={{ color: ph.color, fontWeight: 700 }}>{ph.label}</span></div>
+                    <div style={{ fontSize: 11.5, lineHeight: 1.5, color: "var(--muted)" }}>{e.angle}</div>
+                    {ideas.slice(0, 3).map((i2, k) => <div key={k} style={{ fontSize: 11.5, lineHeight: 1.5, padding: "2px 0 2px 8px", borderLeft: "2px solid var(--line)", marginTop: 3 }}>{i2}</div>)}
                   </div>
                 );
               })}
             </div>
           )}
 
-          {/* Trending — AI sinh hàng ngày, mỗi trend kèm ý tưởng thiết kế bám danh mục sản phẩm */}
+          {/* v726 · trend AI = HÀNG 1 DÒNG gọn (ảnh 34px + tiêu đề + mô tả 1 dòng), bấm cả thẻ để xoè
+              đầy đủ mô tả + ý tưởng + sản phẩm + từ khoá — đỡ chiếm giao diện hơn hẳn card cao cũ */}
           {brief.brief ? (
-            <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(320px, 1fr))", gap: 10 }}>
+            <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(330px, 1fr))", gap: 8 }}>
               {brief.brief.trends.map((tt, i) => {
-                // v716 · card GỌN có ẢNH: mô tả 2 dòng + 1 ý tưởng; bấm "Chi tiết" mới xoè hết
                 const tk2 = "tr" + i, tOpen = !!xp[tk2];
                 return (
-                <div key={i} style={{ border: "1px solid var(--line)", borderRadius: 12, padding: "10px 12px", background: "#fff" }}>
-                  <div style={{ display: "flex", gap: 10 }}>
-                    <div style={{ flex: 1, minWidth: 0 }}>
-                      <div style={{ fontWeight: 800, fontSize: 13, marginBottom: 3 }}>
-                        {tt.title}
-                        {tt.source === "google" && <span style={{ marginLeft: 7, fontSize: 9.5, fontWeight: 700, color: "#3E7BD6", border: "1px solid rgba(62,123,214,.45)", borderRadius: 999, padding: "1px 7px", verticalAlign: "middle", whiteSpace: "nowrap" }}>Google Trends{tt.volume ? ` · ${tt.volume}` : ""}</span>}
-                      </div>
-                      <div style={{ fontSize: 11.5, color: "var(--muted)", lineHeight: 1.45, display: "-webkit-box", WebkitLineClamp: tOpen ? 6 : 2, WebkitBoxOrient: "vertical" as const, overflow: "hidden" }}>{tt.what}</div>
-                    </div>
+                <div key={i} onClick={() => setXp((p) => ({ ...p, [tk2]: !p[tk2] }))}
+                  style={{ border: tOpen ? "1px solid rgba(62,123,214,.55)" : "1px solid var(--line)", borderRadius: 11, padding: "7px 10px", background: "#fff", cursor: "pointer" }}>
+                  <div style={{ display: "flex", alignItems: "center", gap: 9 }}>
                     {tt.img
                       // eslint-disable-next-line @next/next/no-img-element
-                      ? <img src={tt.img} alt="" style={{ width: 48, height: 48, borderRadius: 10, objectFit: "cover", flexShrink: 0 }} />
-                      : <span style={{ width: 48, height: 48, borderRadius: 10, flexShrink: 0, display: "inline-flex", alignItems: "center", justifyContent: "center", background: "linear-gradient(135deg,#2F6BD8,#5A95EE)", color: "#fff" }}><IconTrendUp /></span>}
+                      ? <img src={tt.img} alt="" style={{ width: 34, height: 34, borderRadius: 8, objectFit: "cover", flexShrink: 0 }} />
+                      : <span style={{ width: 34, height: 34, borderRadius: 8, flexShrink: 0, display: "inline-flex", alignItems: "center", justifyContent: "center", background: "linear-gradient(135deg,#2F6BD8,#5A95EE)", color: "#fff" }}><IconTrendUp /></span>}
+                    <div style={{ flex: 1, minWidth: 0 }}>
+                      <div style={{ fontWeight: 800, fontSize: 12.5, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                        {tt.title}
+                        {tt.source === "google" && <span style={{ marginLeft: 6, fontSize: 9, fontWeight: 700, color: "#3E7BD6", border: "1px solid rgba(62,123,214,.45)", borderRadius: 999, padding: "0px 6px", verticalAlign: "middle", whiteSpace: "nowrap" }}>GT{tt.volume ? ` · ${tt.volume}` : ""}</span>}
+                      </div>
+                      <div style={{ fontSize: 11, color: "var(--muted)", lineHeight: 1.4, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{tt.what}</div>
+                    </div>
+                    <span style={{ flexShrink: 0, display: "inline-flex", transform: tOpen ? "rotate(90deg)" : "none", transition: "transform .15s" }}>
+                      <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="#9AA3AF" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round"><path d="M9 6l6 6-6 6" /></svg>
+                    </span>
                   </div>
-                  {!tOpen && tt.ideas[0] && <div style={{ fontSize: 11.5, lineHeight: 1.45, padding: "2px 0 2px 8px", borderLeft: "2px solid var(--line)", marginTop: 6, display: "-webkit-box", WebkitLineClamp: 1, WebkitBoxOrient: "vertical" as const, overflow: "hidden" }}>{tt.ideas[0]}</div>}
                   {tOpen && (
-                    <div style={{ marginTop: 6 }}>
+                    <div style={{ marginTop: 7, borderTop: "1px dashed var(--line)", paddingTop: 7 }}>
+                      <div style={{ fontSize: 11.5, color: "var(--muted)", lineHeight: 1.5, marginBottom: 6 }}>{tt.what}</div>
                       {tt.products.length > 0 && (
                         <div style={{ display: "flex", flexWrap: "wrap", gap: 4, marginBottom: 6 }}>
                           {tt.products.map((p, k) => <span key={k} style={{ fontSize: 10.5, fontWeight: 600, border: "1px solid var(--line)", borderRadius: 999, padding: "1px 8px", color: "var(--muted)" }}>{p}</span>)}
@@ -369,10 +372,6 @@ export default function DashboardClient({ canDesigns, canOrders, canVideos, isAd
                       {tt.keywords.length > 0 && <div style={{ fontSize: 11, color: "var(--faint)", marginTop: 6 }}>Từ khoá: {tt.keywords.join(" · ")}</div>}
                     </div>
                   )}
-                  <button onClick={() => setXp((p) => ({ ...p, [tk2]: !p[tk2] }))}
-                    style={{ marginTop: 6, fontSize: 10, fontWeight: 700, border: "1px solid var(--line)", background: "#fff", color: "#3E7BD6", borderRadius: 999, padding: "2px 9px", cursor: "pointer" }}>
-                    {tOpen ? "Thu gọn" : `Chi tiết · ${tt.ideas.length} ý tưởng`}
-                  </button>
                 </div>
               ); })}
             </div>

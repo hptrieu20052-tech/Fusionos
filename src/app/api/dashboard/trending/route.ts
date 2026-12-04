@@ -51,6 +51,9 @@ export async function GET(req: NextRequest) {
       return r ? { ...x, news: r.news, img: r.img ?? null, source: r.source } : x;
     });
   }
+  // v726 · user chốt: "Nhiều quá, show 10 cái top thôi" — chỉ giữ top 10 (cũng giảm 25 → 10
+  // request Bing mỗi lần build). Muốn xem thêm đã có nút "Mở Trends ↗".
+  items = items.slice(0, 10);
   // v725 · ẢNH + TIN từ Bing News RSS cho mọi item còn thiếu (embed không mang ảnh — nguồn ảnh
   // chính là đây); Google News giữ làm fallback tin khi Bing không có kết quả.
   const need = items.filter((x) => !x.img || !x.news.length).slice(0, 25);

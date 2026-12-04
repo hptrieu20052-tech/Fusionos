@@ -36,6 +36,11 @@ export async function GET(req: NextRequest) {
   // Phạm vi: team/own → chỉ designer trong phạm vi
   const scopeIds = await scopeOwnerIds(session, "dashboard");
   const inD = scopeIds ? sql` AND d.${sql.raw(PC)} IN (${sql.join(scopeIds.map((x) => sql`${x}::uuid`), sql`, `)})` : sql``;
+  // v726 · RIÊNG Creator report (by=content): BỎ design chưa gán creator khỏi bảng + tổng.
+  // Khác Designer report — v478 giữ "(Unassigned)" cho tổng khớp Design Studio — vì với by=content
+  // ~96% design vốn không có bạn content tham gia (ô Creator trong Design Studio là gán tay),
+  // dòng Unassigned nhấn chìm số thật của creator. Tổng header giờ = đúng công creator.
+  const notNull = by === "content" ? sql` AND d.${sql.raw(PC)} IS NOT NULL` : sql``;
   // v210c · Với Creator (by=content), phạm vi lọc theo người quay video.
   const vPid = sql`coalesce(v.creator_id, v.uploaded_by)`;
   const inV = scopeIds ? sql` AND ${vPid} IN (${sql.join(scopeIds.map((x) => sql`${x}::uuid`), sql`, `)})` : sql``;
@@ -58,7 +63,7 @@ export async function GET(req: NextRequest) {
              d.${sql.raw(PC)} AS pid, coalesce(u.full_name,'(Unassigned)') AS name,
              count(*)::int AS c, coalesce(sum(d.points),0)::int AS pts
       FROM designs d LEFT JOIN users u ON u.id = d.${sql.raw(PC)}
-      WHERE ${sql.raw(cond("d.created_at"))}${inD}
+      WHERE ${sql.raw(cond("d.created_at"))}${inD}${notNull}
       GROUP BY 1, d.${sql.raw(PC)}, u.full_name ORDER BY ord
     `),
     by === "content"
@@ -76,13 +81,13 @@ export async function GET(req: NextRequest) {
       FROM order_items oi
       JOIN designs d ON d.id = oi.design_id
       JOIN orders o ON o.id = oi.order_id
-      WHERE ${sql.raw(cond("o.ordered_at"))} AND o.status NOT IN ('cancel','trash')${inD}
+      WHERE ${sql.raw(cond("o.ordered_at"))} AND o.status NOT IN ('cancel','trash')${inD}${notNull}
       GROUP BY 1, d.${sql.raw(PC)} ORDER BY ord
     `),
     db.execute(sql`
       SELECT d.${sql.raw(PC)} AS pid, avg(r.total_score)::numeric(4,2) AS score, count(*)::int AS reviews
       FROM design_reviews r JOIN designs d ON d.id = r.design_id
-      WHERE ${sql.raw(cond("r.created_at"))}${inD}
+      WHERE ${sql.raw(cond("r.created_at"))}${inD}${notNull}
       GROUP BY 1
     `),
   ]);
