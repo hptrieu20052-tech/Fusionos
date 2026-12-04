@@ -1,9 +1,14 @@
 import { NextRequest, NextResponse } from "next/server";
 import { getSession } from "@/lib/auth";
-import { fetchGoogleTrends, fetchTrendingEmbed, fetchTrendingNowRaw, fetchNewsHeadline, viTranslate } from "@/lib/daily-brief";
+import { fetchGoogleTrends, fetchTrendingEmbed, fetchTrendingNowRaw, fetchNewsHeadline, fetchBingNews, viTranslate } from "@/lib/daily-brief";
+import type { GTrendItem } from "@/lib/daily-brief";
 
 export const dynamic = "force-dynamic";
-export const maxDuration = 15;
+export const maxDuration = 30;
+
+// v725 · cache 5 phút theo khung giờ (sống theo lambda ấm): dashboard nhiều người mở + auto-refresh
+// 10 phút, mà mỗi lần build phải gọi ~25 request Bing News → cache cho nhanh và đỡ bị Bing chặn IP.
+const _cache: Record<number, { at: number; fallback: boolean; items: GTrendItem[] }> = {};
 
 /**
  * v705 · GET ?hours=4|24|48|168 — danh sách Google Trends "Trending now" (US) NGUYÊN BẢN, kéo LIVE
@@ -25,6 +30,11 @@ export async function GET(req: NextRequest) {
     return NextResponse.json({ ok: true, hours, raw: await fetchTrendingNowRaw(hours) });
   }
 
+  const hit = _cache[hours];
+  if (hit && Date.now() - hit.at < 300000) {
+    return NextResponse.json({ ok: true, hours, fallback: hit.fallback, items: hit.items, cached: true });
+  }
+
   // v723 · NGUỒN CHUẨN cho MỌI khung giờ: dữ liệu nhúng của trang /trending — khớp app Thịnh hành
   // 100% (danh sách + thứ tự + volume thật 200K+/50K+). RSS chỉ còn 2 việc: fallback khi embed chết,
   // và cấp TIN + ẢNH + NGUỒN (embed không mang 3 thứ này) ghép theo query trùng tên.
@@ -41,16 +51,25 @@ export async function GET(req: NextRequest) {
       return r ? { ...x, news: r.news, img: r.img ?? null, source: r.source } : x;
     });
   }
-  // v724 · top 12 item còn trống tin → hỏi Google News RSS theo từng từ khoá (song song, 4s timeout)
-  const need = items.filter((x) => !x.news.length).slice(0, 12);
+  // v725 · ẢNH + TIN từ Bing News RSS cho mọi item còn thiếu (embed không mang ảnh — nguồn ảnh
+  // chính là đây); Google News giữ làm fallback tin khi Bing không có kết quả.
+  const need = items.filter((x) => !x.img || !x.news.length).slice(0, 25);
   await Promise.all(need.map(async (x) => {
-    const n = await fetchNewsHeadline(x.q);
-    if (n) { x.news = [n.title]; if (!x.source) x.source = n.source; }
+    const b = await fetchBingNews(x.q);
+    if (b) {
+      if (!x.img && b.img) x.img = b.img;
+      if (!x.news.length && b.title) { x.news = [b.title]; if (!x.source) x.source = b.source; }
+    }
+    if (!x.news.length) {
+      const n = await fetchNewsHeadline(x.q);
+      if (n) { x.news = [n.title]; if (!x.source) x.source = n.source; }
+    }
   }));
   // v717 · user chốt: TIN hiển thị bằng tiếng Việt (tên trend giữ tiếng Anh — là từ khoá để search).
   if (items.length) {
     const tr = await viTranslate(items.map((x) => x.news[0] ?? ""));
     items = items.map((x, i) => (x.news.length && tr[i] ? { ...x, news: [tr[i]].concat(x.news.slice(1)) } : x));
   }
+  _cache[hours] = { at: Date.now(), fallback, items };
   return NextResponse.json({ ok: true, hours, fallback, items });
 }

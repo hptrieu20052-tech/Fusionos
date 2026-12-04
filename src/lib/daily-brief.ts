@@ -99,6 +99,29 @@ export async function fetchNewsHeadline(q: string): Promise<{ title: string; sou
   } catch { return null; }
 }
 
+// v725 · Bing News RSS theo từ khoá — nguồn ẢNH chính cho khối Trending: embed của Google không
+// mang ảnh, còn RSS trending chỉ còn ~10 trend mới nổi nên khớp tên với top 25 của embed gần như
+// bằng 0 (đây là lý do "Chưa có ảnh"). Mỗi item Bing có <News:Image> = URL thumbnail proxy ổn định
+// (bing.com/th?id=...), kèm title + News:Source → khi item chưa có tin thì dùng luôn làm tin.
+export async function fetchBingNews(q: string): Promise<{ title: string; source: string; img: string | null } | null> {
+  try {
+    const r = await fetch(`https://www.bing.com/news/search?q=${encodeURIComponent(q)}&format=rss`, {
+      headers: { "User-Agent": "Mozilla/5.0 (compatible; FusionOS/1.0)" }, signal: AbortSignal.timeout(3500),
+    });
+    if (!r.ok) return null;
+    const xml = await r.text();
+    const item = xml.split("<item>")[1];
+    if (!item) return null;
+    const unc = (s: string) => s.replace(/<!\[CDATA\[|\]\]>/g, "").replace(/&amp;/g, "&")
+      .replace(/&(?:apos|#0*39);/g, "'").replace(/&(?:quot|#0*34);/g, '"').replace(/&lt;/g, "<").replace(/&gt;/g, ">").trim();
+    const g = (t: string) => { const m = item.match(new RegExp("<" + t + "[^>]*>([\\s\\S]*?)</" + t + ">")); return m ? unc(m[1]) : ""; };
+    const title = g("title");
+    const img = g("News:Image");
+    if (!title && !img) return null;
+    return { title, source: g("News:Source"), img: img ? img.replace(/^http:/, "https:") : null };
+  } catch { return null; }
+}
+
 export async function fetchTrendingEmbed(hours: number): Promise<GTrendItem[]> {
   try {
     const h = [4, 24, 48, 168].indexOf(hours) >= 0 ? hours : 24;
