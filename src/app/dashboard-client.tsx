@@ -391,11 +391,18 @@ export default function DashboardClient({ canDesigns, canOrders, canVideos, isAd
           <Link href="/orders" className="pipe-card" style={{ ...kpiLink, borderTopColor: "#5A6272" }}>
             <div className="pipe-l">{tr("db.allOrder")}</div>
             <div className="pipe-v">{kpi.pipeline.order.c.toLocaleString()} <span className="pipe-q">({tr("db.quantity")} {kpi.pipeline.order.q.toLocaleString()})</span>
-              {kpi.pipeline.order.prev != null && kpi.pipeline.order.prev > 0 && kpi.pipeline.order.prev !== kpi.pipeline.order.c && (
-                <span className="pipe-delta" style={{ color: kpi.pipeline.order.c - kpi.pipeline.order.prev >= 0 ? "var(--green)" : "var(--red)" }}>
-                  {kpi.pipeline.order.c - kpi.pipeline.order.prev >= 0 ? "+" : ""}{kpi.pipeline.order.c - kpi.pipeline.order.prev} {kpi.pipeline.order.c - kpi.pipeline.order.prev >= 0 ? "↑" : "↓"}
-                </span>
-              )}
+              {(() => {
+                // v729 · user chốt 05-12: delta thẻ đơn hiện PHẦN TRĂM so kỳ trước cùng độ dài
+                // (trước hiện số đơn chênh tuyệt đối "+5099 ↑" — ai cũng tưởng là %).
+                const pv = kpi.pipeline.order.prev, c = kpi.pipeline.order.c;
+                if (pv == null || pv <= 0 || pv === c) return null;
+                const d = ((c - pv) / pv) * 100;
+                return (
+                  <span className="pipe-delta" style={{ color: d >= 0 ? "var(--green)" : "var(--red)" }}>
+                    {d >= 0 ? "+" : ""}{d.toFixed(1)}% {d >= 0 ? "↑" : "↓"}
+                  </span>
+                );
+              })()}
             </div>
           </Link>
           <Link href="/orders?status=new" className="pipe-card" style={{ ...kpiLink, borderTopColor: "#3E7BD6" }}>
