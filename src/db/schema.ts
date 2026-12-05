@@ -1165,6 +1165,9 @@ export const supportEmailAccounts = pgTable("support_email_accounts", {
   smtpPort: integer("smtp_port").notNull().default(465),
   passEnc: text("pass_enc").notNull(),            // encryptSecret(mật khẩu hộp thư)
   active: boolean("active").notNull().default(true),
+  // v731 · Telegram chat nhận tin DUYỆT AI của RIÊNG hộp thư này (giao store cho bạn support nào
+  // thì điền group của bạn đó). Trống = dùng chung env SUPPORT_TG_CHAT_ID/TELEGRAM_DEFAULT_CHAT_ID.
+  tgChatId: text("tg_chat_id"),
   lastSyncAt: timestamp("last_sync_at", { withTimezone: true }),
   lastSyncError: text("last_sync_error"),
   createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
@@ -1221,6 +1224,24 @@ export const supportEmailMessages = pgTable("support_email_messages", {
   uniqueIndex("uq_sup_email_msgs_mid").on(t.messageId),
   index("idx_sup_email_msgs_folder").on(t.folder),
 ]);
+
+// ---------- SUPPORT AI DRAFTS (v730) ----------
+// Nháp trả lời do AI soạn cho mỗi mail khách mới: intent "order_status" đủ dữ liệu → tự gửi
+// (status auto_sent); còn lại chờ duyệt qua Telegram (nút ✅ Gửi / 🚫 Bỏ → webhook) hoặc trong FUSION.
+export const supportAiDrafts = pgTable("support_ai_drafts", {
+  id: uuid("id").primaryKey().defaultRandom(),
+  threadId: uuid("thread_id").notNull().references(() => supportEmailThreads.id, { onDelete: "cascade" }),
+  intent: text("intent").notNull(),                       // order_status|refund|complaint|product_question|address_change|other
+  confidence: numeric("confidence", { precision: 4, scale: 2 }),
+  draft: text("draft").notNull(),                         // nội dung EN sẵn sàng gửi
+  orderRef: text("order_ref"),                            // mã đơn AI tra được (nếu có)
+  status: text("status").notNull().default("pending"),    // pending|sent|auto_sent|dismissed
+  tgChatId: text("tg_chat_id"),                           // tin Telegram chờ duyệt (để edit sau khi bấm nút)
+  tgMsgId: text("tg_msg_id"),
+  decidedVia: text("decided_via"),                        // tele|fusion|auto
+  decidedAt: timestamp("decided_at", { withTimezone: true }),
+  createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+}, (t) => [index("idx_support_ai_drafts_thread").on(t.threadId), index("idx_support_ai_drafts_status").on(t.status)]);
 
 // ---------- STUDIO — "Create Your Own" wizard cho KHÁCH trên talewix.com (v484) ----------
 // Khách chọn template sách → điền tên + upload ảnh mặt → AI gen COVER preview (model do admin

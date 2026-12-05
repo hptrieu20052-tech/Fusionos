@@ -21,6 +21,7 @@ export async function PATCH(req: NextRequest, { params }: { params: { id: string
   if (typeof b?.smtpHost === "string" && b.smtpHost.trim()) patch.smtpHost = b.smtpHost.trim();
   if (b?.smtpPort != null && Number(b.smtpPort)) patch.smtpPort = Number(b.smtpPort);
   if (typeof b?.active === "boolean") patch.active = b.active;
+  if (typeof b?.tgChatId === "string") patch.tgChatId = b.tgChatId.trim() || null; // v731 · "" = xoá, về dùng chung env
   if (typeof b?.pass === "string" && b.pass) { patch.passEnc = encryptSecret(b.pass); patch.lastSyncError = null; }
   if (!Object.keys(patch).length) return NextResponse.json({ ok: false, error: "nothing to update" }, { status: 400 });
 

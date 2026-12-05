@@ -23,7 +23,7 @@ export async function GET() {
     id: r.id, label: r.label, email: r.email, active: r.active,
     ...(isAdmin ? {
       fromName: r.fromName, imapHost: r.imapHost, imapPort: r.imapPort,
-      smtpHost: r.smtpHost, smtpPort: r.smtpPort,
+      smtpHost: r.smtpHost, smtpPort: r.smtpPort, tgChatId: r.tgChatId,
       lastSyncAt: r.lastSyncAt, lastSyncError: r.lastSyncError,
     } : {}),
   }));
@@ -53,6 +53,7 @@ export async function POST(req: NextRequest) {
     imapPort: Number(b?.imapPort) || 993,
     smtpHost: String(b?.smtpHost ?? "").trim() || "mail.privateemail.com",
     smtpPort: Number(b?.smtpPort) || 465,
+    tgChatId: String(b?.tgChatId ?? "").trim() || null, // v731 · group duyệt AI riêng của hộp thư
     passEnc: encryptSecret(pass),
   }).returning({ id: schema.supportEmailAccounts.id });
   return NextResponse.json({ ok: true, id: row.id });

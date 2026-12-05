@@ -12,6 +12,7 @@ import { Pager } from "@/components/pager";
 type Account = { id: string; label: string; email: string; active: boolean };
 type AdminAccount = Account & {
   fromName?: string | null; imapHost?: string; imapPort?: number; smtpHost?: string; smtpPort?: number;
+  tgChatId?: string | null; // v731 · group Telegram duyệt AI riêng của hộp thư
   lastSyncAt?: string | null; lastSyncError?: string | null;
 };
 type Thread = {
@@ -159,6 +160,13 @@ function MailboxManager({ onClose, onChanged }: { onClose: () => void; onChanged
     if (p) patch(id, { pass: p });
   };
 
+  // v731 · chat Telegram nhận tin duyệt AI của RIÊNG hộp thư này (giao store cho bạn support nào
+  // thì điền group của bạn đó). Bỏ trống = dùng group chung (env SUPPORT_TG_CHAT_ID).
+  const changeTg = (a: AdminAccount) => {
+    const p = window.prompt("Telegram chat ID nhận duyệt AI cho hộp thư này (group ID là số âm, ví dụ -1001234567890).\nBỏ trống = dùng group chung:", a.tgChatId ?? "");
+    if (p !== null) patch(a.id, { tgChatId: p.trim() });
+  };
+
   return (
     <div style={{ position: "fixed", inset: 0, background: "rgba(15,23,42,.45)", zIndex: 60, display: "flex", alignItems: "center", justifyContent: "center", padding: 16 }} onClick={onClose}>
       <div style={{ background: "#fff", borderRadius: 14, width: "min(680px, 100%)", maxHeight: "88vh", overflowY: "auto", padding: 18 }} onClick={(e) => e.stopPropagation()}>
@@ -177,12 +185,14 @@ function MailboxManager({ onClose, onChanged }: { onClose: () => void; onChanged
               <span style={{ fontSize: 12.5, color: "var(--muted)" }}>{a.email}</span>
               {!a.active && <span style={{ fontSize: 10, fontWeight: 800, color: "var(--muted)", border: "1px solid var(--line)", borderRadius: 8, padding: "0 6px" }}>OFF</span>}
               <div style={{ flex: 1 }} />
+              <button onClick={() => changeTg(a)} disabled={busy} style={{ ...selStyle, cursor: "pointer", fontSize: 12, padding: "5px 9px" }}>Tele ID</button>
               <button onClick={() => changePass(a.id)} disabled={busy} style={{ ...selStyle, cursor: "pointer", fontSize: 12, padding: "5px 9px" }}>Change password</button>
               <button onClick={() => patch(a.id, { active: !a.active })} disabled={busy} style={{ ...selStyle, cursor: "pointer", fontSize: 12, padding: "5px 9px" }}>{a.active ? "Disable" : "Enable"}</button>
               <button onClick={() => remove(a.id)} disabled={busy} style={{ ...selStyle, cursor: "pointer", fontSize: 12, padding: "5px 9px", color: "var(--red)" }}>Delete</button>
             </div>
             <div style={{ fontSize: 11.5, color: "var(--muted)", marginTop: 4 }}>
               IMAP {a.imapHost}:{a.imapPort} · SMTP {a.smtpHost}:{a.smtpPort}
+              {a.tgChatId ? <> · 🤖 duyệt AI → <b>{a.tgChatId}</b></> : " · 🤖 duyệt AI → group chung"}
               {a.lastSyncAt ? ` · sync ${fmtFull(String(a.lastSyncAt))}` : " · not synced yet"}
               {a.lastSyncError && <span style={{ color: "var(--red)" }}> · ✗ {a.lastSyncError}</span>}
             </div>

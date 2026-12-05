@@ -342,11 +342,18 @@ export async function syncSupportMail(opts: { force?: boolean } = {}): Promise<R
       if (acc.id) await db.update(schema.supportEmailAccounts).set({ lastSyncAt: new Date(), lastSyncError: msg }).where(eq(schema.supportEmailAccounts.id, acc.id)).catch(() => {});
     }
   }
-  return { ok: true, scanned, created, accounts: byAccount };
+  // v730 · sync xong → chạy AI support (soạn nháp / tự trả lời mail khách mới) với ngân sách còn lại.
+  // Lỗi AI không được chặn kết quả sync; chưa cấu hình OPENROUTER thì tự bỏ qua.
+  let ai: unknown = null;
+  try {
+    const { processSupportAi } = await import("@/lib/support-ai");
+    ai = await processSupportAi({ budgetMs: Math.max(10000, deadline - Date.now()), max: 2 });
+  } catch (e) { ai = { ok: false, error: String((e as Error)?.message ?? e).slice(0, 150) }; }
+  return { ok: true, scanned, created, ai, accounts: byAccount };
 }
 
 /** Gửi trả lời cho 1 thread — từ ĐÚNG hộp thư mà thread đó thuộc về. Kèm đính kèm (đã upload lên storage). */
-export async function sendSupportReply(args: { threadId: string; body: string; userId: string; attachments?: Att[] }): Promise<Record<string, unknown>> {
+export async function sendSupportReply(args: { threadId: string; body: string; userId: string | null; attachments?: Att[] }): Promise<Record<string, unknown>> {
   const body = (args.body ?? "").trim();
   const attIn = (args.attachments ?? []).slice(0, 5);
   if (!body && !attIn.length) return { ok: false, error: "empty message" };

@@ -33,6 +33,53 @@ export async function sendTelegram(chatId: string, html: string): Promise<{ ok: 
   }
 }
 
+// v730 · Gửi tin kèm NÚT BẤM (inline keyboard) — dùng cho duyệt nháp AI support ngay trong Telegram.
+// Mỗi nút: { text, data } = callback về /api/telegram/webhook, hoặc { text, url } = mở link.
+export async function sendTelegramButtons(
+  chatId: string, html: string, rows: { text: string; data?: string; url?: string }[][],
+): Promise<{ ok: boolean; msgId?: string; error?: string }> {
+  const token = TOKEN();
+  if (!token || !chatId) return { ok: false, error: "TELEGRAM_BOT_TOKEN/chat not configured" };
+  try {
+    const res = await fetch(`https://api.telegram.org/bot${token}/sendMessage`, {
+      method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        chat_id: chatId.trim(), text: html, parse_mode: "HTML", disable_web_page_preview: true,
+        reply_markup: { inline_keyboard: rows.map((r) => r.map((b) => b.url ? { text: b.text, url: b.url } : { text: b.text, callback_data: (b.data ?? "noop").slice(0, 64) })) },
+      }),
+      signal: AbortSignal.timeout(10000),
+    });
+    const j = (await res.json().catch(() => ({}))) as { ok?: boolean; result?: { message_id?: number }; description?: string };
+    return j.ok ? { ok: true, msgId: String(j.result?.message_id ?? "") } : { ok: false, error: String(j.description ?? res.status).slice(0, 200) };
+  } catch (e) { return { ok: false, error: String((e as Error)?.message ?? e).slice(0, 200) }; }
+}
+
+// v730 · Sửa nội dung tin đã gửi (sau khi bấm nút: ghi kết quả + nút tự biến mất vì không gửi lại markup).
+export async function editTelegramMessage(chatId: string, msgId: string, html: string): Promise<void> {
+  const token = TOKEN();
+  if (!token || !chatId || !msgId) return;
+  try {
+    await fetch(`https://api.telegram.org/bot${token}/editMessageText`, {
+      method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ chat_id: chatId.trim(), message_id: Number(msgId), text: html, parse_mode: "HTML", disable_web_page_preview: true }),
+      signal: AbortSignal.timeout(10000),
+    });
+  } catch { /* bỏ qua — không chặn flow */ }
+}
+
+// v730 · Trả lời callback (tắt vòng xoay loading trên nút của Telegram).
+export async function answerTelegramCallback(callbackId: string, text?: string): Promise<void> {
+  const token = TOKEN();
+  if (!token || !callbackId) return;
+  try {
+    await fetch(`https://api.telegram.org/bot${token}/answerCallbackQuery`, {
+      method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ callback_query_id: callbackId, text: (text ?? "").slice(0, 190) }),
+      signal: AbortSignal.timeout(10000),
+    });
+  } catch { /* bỏ qua */ }
+}
+
 const money = (v: unknown) => "$" + Number(v ?? 0).toLocaleString(undefined, { maximumFractionDigits: 2 });
 
 // Tải 1 ảnh về server (thử nhiều size Etsy nếu bản fullxfull không tồn tại) → trả Blob để upload thẳng.
