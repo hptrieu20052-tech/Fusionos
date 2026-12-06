@@ -29,7 +29,10 @@ export async function POST(req: NextRequest) {
   const cq = upd?.callback_query;
   if (!cq?.data || !cq.data.startsWith("sai:")) return NextResponse.json({ ok: true });
 
-  const [, action, draftId] = cq.data.split(":");
+  // v734 · data: "sai:send:<id>:<phương án 0-2>" hoặc "sai:skip:<id>" (nháp cũ không có số = phương án 0).
+  const parts = cq.data.split(":");
+  const action = parts[1], draftId = parts[2];
+  const pick = Math.max(0, Math.min(2, Number(parts[3] ?? 0) || 0));
   if ((action !== "send" && action !== "skip") || !draftId) {
     await answerTelegramCallback(cq.id, "Nút không hợp lệ");
     return NextResponse.json({ ok: true });
@@ -42,7 +45,7 @@ export async function POST(req: NextRequest) {
     await answerTelegramCallback(cq.id, "Không có quyền duyệt nháp này");
     return NextResponse.json({ ok: true });
   }
-  const result = await decideDraft(draftId, action, "tele");
+  const result = await decideDraft(draftId, action as "send" | "skip", "tele", pick);
   await answerTelegramCallback(cq.id, result);
   return NextResponse.json({ ok: true });
 }

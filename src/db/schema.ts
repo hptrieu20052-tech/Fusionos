@@ -1233,7 +1233,10 @@ export const supportAiDrafts = pgTable("support_ai_drafts", {
   threadId: uuid("thread_id").notNull().references(() => supportEmailThreads.id, { onDelete: "cascade" }),
   intent: text("intent").notNull(),                       // order_status|refund|complaint|product_question|address_change|other
   confidence: numeric("confidence", { precision: 4, scale: 2 }),
-  draft: text("draft").notNull(),                         // nội dung EN sẵn sàng gửi
+  draft: text("draft").notNull(),                         // nội dung EN sẵn sàng gửi (phương án 1 / phương án đã chọn)
+  // v734 · 2-3 PHƯƠNG ÁN trả lời theo hướng khác nhau: [{label: nhãn tiếng Việt, body: email EN}]
+  // — support bấm ✅ Gửi 1/2/3 trên Telegram, không phải vào FUSION gõ tay.
+  variants: jsonb("variants"),
   orderRef: text("order_ref"),                            // mã đơn AI tra được (nếu có)
   status: text("status").notNull().default("pending"),    // pending|sent|auto_sent|dismissed
   tgChatId: text("tg_chat_id"),                           // tin Telegram chờ duyệt (để edit sau khi bấm nút)
