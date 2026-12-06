@@ -36,11 +36,11 @@ export async function GET(req: NextRequest) {
   // Phạm vi: team/own → chỉ designer trong phạm vi
   const scopeIds = await scopeOwnerIds(session, "dashboard");
   const inD = scopeIds ? sql` AND d.${sql.raw(PC)} IN (${sql.join(scopeIds.map((x) => sql`${x}::uuid`), sql`, `)})` : sql``;
-  // v726 · RIÊNG Creator report (by=content): BỎ design chưa gán creator khỏi bảng + tổng.
-  // Khác Designer report — v478 giữ "(Unassigned)" cho tổng khớp Design Studio — vì với by=content
-  // ~96% design vốn không có bạn content tham gia (ô Creator trong Design Studio là gán tay),
-  // dòng Unassigned nhấn chìm số thật của creator. Tổng header giờ = đúng công creator.
-  const notNull = by === "content" ? sql` AND d.${sql.raw(PC)} IS NOT NULL` : sql``;
+  // v726 · Creator report (by=content): BỎ design chưa gán creator khỏi bảng + tổng (dòng
+  // Unassigned nhấn chìm số thật của creator). v736 · user chốt: Designer report CŨNG bỏ
+  // "(Unassigned)" — báo cáo đo CÔNG NGƯỜI LÀM, tổng không cần khớp Design Studio nữa (đảo
+  // quyết định v478; muốn xem số design chưa gán thì nhìn Design Studio).
+  const notNull = sql` AND d.${sql.raw(PC)} IS NOT NULL`;
   // v210c · Với Creator (by=content), phạm vi lọc theo người quay video.
   const vPid = sql`coalesce(v.creator_id, v.uploaded_by)`;
   const inV = scopeIds ? sql` AND ${vPid} IN (${sql.join(scopeIds.map((x) => sql`${x}::uuid`), sql`, `)})` : sql``;
