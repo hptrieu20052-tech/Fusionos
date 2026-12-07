@@ -29,15 +29,21 @@ const MODEL = () => (process.env.OPENROUTER_SUPPORT_MODEL ?? "openai/gpt-4o-mini
 const APP = () => (process.env.APP_URL ?? "https://os.fusiondn.com").replace(/\/$/, "");
 const esc = (s: unknown) => String(s ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
 
-// Mã đơn trong mail khách: "#1234", "order 4262055180", "1234-5678"… — lấy chuỗi số 4-13 ký tự.
+// Mã đơn trong mail khách: "#1234", "order 1983", "4262055180"… — lấy chuỗi số 4-13 ký tự.
+// v737 · BỎ luật "loại số dạng năm": số đơn Shopify của store chính là 4 số (#1983, #2001) nên
+// luật cũ nuốt mất mã thật (ca Sandra/1983, 07-12). Số là năm thật thì DB không có → tự rơi.
+// Ưu tiên: số có dấu # trước, rồi số dài hơn (mã đơn thật thường nằm nhóm này).
 function extractRefs(text: string): string[] {
-  const out: string[] = [];
-  const re = /#?\b(\d{4,13})\b/g;
-  for (let m = re.exec(text); m && out.length < 6; m = re.exec(text)) {
-    const v = m[1];
-    if (out.indexOf(v) < 0 && !/^(19|20)\d{2}$/.test(v)) out.push(v); // bỏ số trông như năm
+  const found: { v: string; hash: boolean }[] = [];
+  const re = /(#?)\b(\d{4,13})\b/g;
+  for (let m = re.exec(text); m && found.length < 24; m = re.exec(text)) {
+    const v = m[2], hash = m[1] === "#";
+    const ex = found.filter((f) => f.v === v)[0];
+    if (ex) { if (hash) ex.hash = true; continue; }
+    found.push({ v, hash });
   }
-  return out;
+  found.sort((a, b) => (Number(b.hash) - Number(a.hash)) || (b.v.length - a.v.length));
+  return found.slice(0, 8).map((f) => f.v);
 }
 
 type OrderCtx = { lines: string[]; hasTracking: boolean; ref: string | null };
@@ -48,8 +54,11 @@ type OrderCtx = { lines: string[]; hasTracking: boolean; ref: string | null };
 async function orderContext(refs: string[]): Promise<OrderCtx> {
   if (!refs.length) return { lines: [], hasTracking: false, ref: null };
   const inList = sql.join(refs.map((x) => sql`${x}`), sql`, `);
+  // v737 · Shopify: external_id là MÃ DÀI, số khách biết (#1983) nằm trong order_label
+  // ("TAG-1983-mãdài") → tra thêm order_label theo regex biên số (refs toàn chữ số, an toàn).
+  const pat = `(^|[^0-9])(${refs.join("|")})([^0-9]|$)`;
   const rs = await db.execute(sql`
-    SELECT o.id, o.external_id, o.status, o.platform, to_char(o.ordered_at, 'YYYY-MM-DD') AS od,
+    SELECT o.id, o.external_id, o.order_label, o.status, o.platform, to_char(o.ordered_at, 'YYYY-MM-DD') AS od,
            (now()::date - o.ordered_at::date)::int AS age_days,
            o.buyer_first, o.buyer_last, o.formatted_address, o.total, o.currency, o.shipping_method,
            s.name AS store,
@@ -57,14 +66,17 @@ async function orderContext(refs: string[]): Promise<OrderCtx> {
     FROM orders o
     LEFT JOIN stores s ON s.id = o.store_id
     LEFT JOIN fulfillment_orders f ON f.order_id = o.id
-    WHERE o.external_id IN (${inList})
+    WHERE o.external_id IN (${inList}) OR coalesce(o.order_label, '') ~ ${pat}
     ORDER BY o.ordered_at DESC LIMIT 8`);
-  const rows = rs.rows as { id: string; external_id: string; status: string; platform: string; od: string; age_days: number; buyer_first: string | null; buyer_last: string | null; formatted_address: string | null; total: string; currency: string; shipping_method: string | null; store: string | null; fstatus: string | null; tracking_number: string | null; tracking_carrier: string | null; tracking_url: string | null }[];
+  const rows = rs.rows as { id: string; external_id: string; order_label: string | null; status: string; platform: string; od: string; age_days: number; buyer_first: string | null; buyer_last: string | null; formatted_address: string | null; total: string; currency: string; shipping_method: string | null; store: string | null; fstatus: string | null; tracking_number: string | null; tracking_carrier: string | null; tracking_url: string | null }[];
   const lines: string[] = [];
   let hasTracking = false, ref: string | null = null, firstId: string | null = null;
   for (const r of rows) {
-    if (!ref) { ref = r.external_id; firstId = r.id; }
-    let l = `Order #${r.external_id} (${r.platform}, store ${r.store ?? "?"}): buyer ${[r.buyer_first, r.buyer_last].filter(Boolean).join(" ") || "?"}, placed ${r.od} (${r.age_days} days ago), total ${r.total} ${r.currency}, status ${r.status}`;
+    // Số NGẮN khách biết (từ order_label "TAG-1983-mãdài") — AI phải xưng đơn bằng số này.
+    const mShort = /-(\d{1,8})-/.exec(r.order_label ?? "");
+    const shown = mShort ? mShort[1] : r.external_id;
+    if (!ref) { ref = shown; firstId = r.id; }
+    let l = `Order #${shown}${shown !== r.external_id ? ` (internal id ${r.external_id})` : ""} (${r.platform}, store ${r.store ?? "?"}): buyer ${[r.buyer_first, r.buyer_last].filter(Boolean).join(" ") || "?"}, placed ${r.od} (${r.age_days} days ago), total ${r.total} ${r.currency}, status ${r.status}`;
     if (r.fstatus) l += `, production ${r.fstatus}`;
     if (r.shipping_method) l += `, shipping method ${r.shipping_method}`;
     if (r.tracking_number) { l += `, tracking ${r.tracking_carrier ?? ""} ${r.tracking_number}${r.tracking_url ? ` (${r.tracking_url})` : ""}`; hasTracking = true; }
@@ -108,6 +120,7 @@ DATA CHECKS before proposing: junk in name field like "(Boy)" or whole sentences
 // v734 · trả 2-3 PHƯƠNG ÁN thay vì 1 nháp — support chọn hướng rồi bấm gửi, khỏi gõ tay.
 // v735 · có playbook của store thì AI PHẢI chọn option theo playbook (mã A1..G3 + việc nội bộ).
 const SYSTEM = `You are a customer support agent for a small print-on-demand gift store (personalized storybooks, puzzles, apparel, pillows). Propose reply OPTIONS (email bodies in English) to the customer's latest message.
+GATE FIRST (v739): if the latest email is NOT from a real customer — automated platform/finance notifications (deposits, payouts, receipts, invoices, DMARC/security reports), marketing newsletters, SEO/collab/outreach pitches, system alerts — return exactly {"intent":"not_customer","confidence":0.9,"escalate":false,"escalateWhy":"","options":[]} and nothing else. A real customer writes about an order, a book, a gift, a problem or a pre-sale question.
 STRICT RULES for every option:
 - Warm, concise, human. 60-140 words. No subject line. NEVER leave template variables like {{name}} unfilled — fill from ORDER DATA; if a value is unknown, write the sentence without it (if you don't know the name, start with "Hi,"). The email body must contain NO Vietnamese — English only.
 - Use ONLY the ORDER DATA provided. Never invent tracking numbers, dates or order details.
@@ -137,6 +150,10 @@ async function aiDraft(threadSubject: string, store: string, msgs: { dir: string
         note: o.note ? String(o.note).trim().slice(0, 200) : undefined,
         pre: !!o.pre,
       }));
+    // v739 · AI gác cổng: mail không phải khách → trả intent not_customer với options rỗng
+    // (caller sẽ ghi marker bỏ qua, KHÔNG bắn Telegram). Chỉ coi là lỗi khi khách thật mà
+    // không ra được phương án nào.
+    if (String(out.intent) === "not_customer") return { intent: "not_customer", confidence: Number(out.confidence ?? 0.9), options: [] };
     if (!opts.length) return null;
     return { intent: String(out.intent ?? "other"), confidence: Number(out.confidence ?? 0), escalate: !!out.escalate, escalateWhy: String(out.escalateWhy ?? "").slice(0, 150), options: opts };
   } catch { return null; }
@@ -197,12 +214,12 @@ export async function processSupportAi(opts: { budgetMs?: number; max?: number }
     SELECT t.id FROM support_email_threads t
     WHERE t.last_direction = 'in' AND t.status = 'open' AND t.kind = 'customer'
       AND t.last_message_at > now() - interval '3 days'
-      AND t.customer_email !~* '(no-?reply|do-?not-?reply|notification|notify|mailer|daemon|@(e\.)?shopify|@stripe|@paypal|@etsy\.|@tiktok|@printway|@merchize|@printify|@namecheap|@privateemail|@google|@facebook|@meta\.|@judge\.me|@yotpo|@loox|@stamped|@trustpilot|@klaviyo|@omnisend|@mailchimp|@dmarc)'
-      AND t.subject !~* '(is your code|verification code|verify your|one.?time (pass)?code|payout|password reset|reset your password|invoice from|left a (\d+ star )?review|new review|review for|report domain)'
+      AND t.customer_email !~* '(no-?reply|do-?not-?reply|notification|notify|mailer|daemon|billing@|invoice@|@(e\.)?shopify|@stripe|@paypal|@etsy\.|@tiktok|@printway|@merchize|@printify|@namecheap|@privateemail|@google|@facebook|@meta\.|@judge\.me|@yotpo|@loox|@stamped|@trustpilot|@klaviyo|@omnisend|@mailchimp|@dmarc|@airwallex|@payoneer|@wise\.|@revolut|@pingpong)'
+      AND t.subject !~* '(is your code|verification code|verify your|one.?time (pass)?code|payout|password reset|reset your password|invoice from|left a (\d+ star )?review|new review|review for|report domain|deposit of|payment received|receipt for|statement is|renewal|subscription)'
       AND NOT EXISTS (SELECT 1 FROM support_ai_drafts d WHERE d.thread_id = t.id AND d.created_at > t.last_message_at)
     ORDER BY t.last_message_at ASC LIMIT ${max}`);
   const ids = (cand.rows as { id: string }[]).map((r) => r.id);
-  let drafted = 0, autoSent = 0;
+  let drafted = 0, autoSent = 0, notCustomer = 0;
   const errors: string[] = [];
 
   for (const tid of ids) {
@@ -232,6 +249,17 @@ export async function processSupportAi(opts: { budgetMs?: number; max?: number }
       const playbook = /talewix/i.test(store) ? TALEWIX_PLAYBOOK : "";
       const out = await aiDraft(t.subject, store, convo, ctx, playbook);
       if (!out) { errors.push(`${tid.slice(0, 8)}: AI draft failed`); continue; }
+      // v739 · AI xác định KHÔNG phải mail khách (thông báo nền tảng/tài chính, quảng cáo,
+      // chào mời SEO…) → ghi marker dismissed để khỏi quét lại, không làm phiền Telegram.
+      if (out.intent === "not_customer" || !out.options.length) {
+        await db.insert(schema.supportAiDrafts).values({
+          threadId: tid, intent: "not_customer", confidence: String(Math.round((out.confidence || 0.9) * 100) / 100),
+          draft: "(AI: mail hệ thống/không phải khách — tự bỏ qua, không gửi duyệt Telegram)",
+          status: "dismissed", decidedVia: "auto", decidedAt: new Date(),
+        });
+        notCustomer++;
+        continue;
+      }
 
       const auto = AUTOSEND() && out.intent === "order_status" && out.confidence >= 0.8 && ctx.lines.length > 0;
       const [row] = await db.insert(schema.supportAiDrafts).values({
@@ -281,5 +309,5 @@ export async function processSupportAi(opts: { budgetMs?: number; max?: number }
       }
     } catch (e) { errors.push(`${tid.slice(0, 8)}: ${String((e as Error)?.message ?? e).slice(0, 100)}`); }
   }
-  return { ok: true, candidates: ids.length, drafted, autoSent, errors };
+  return { ok: true, candidates: ids.length, drafted, autoSent, notCustomer, errors };
 }

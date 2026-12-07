@@ -233,6 +233,55 @@ function MailboxManager({ onClose, onChanged }: { onClose: () => void; onChanged
   );
 }
 
+// v738 · Ô TRA ĐƠN cho support ngay trong trang mail — gõ số khách đưa (#1983, 2050…) ra thẻ
+// đơn gọn (trạng thái, tracking, personalization), không cần quyền vào trang Orders.
+type LkOrder = { shown: string; externalId: string; store: string | null; platform: string; buyer: string; orderedAt: string; ageDays: number; status: string; production: string | null; tracking: { num: string; carrier: string | null; url: string | null } | null; shipTo: string | null; total: string | null; items: { qty: number; title: string; pers: string | null }[] };
+function OrderLookup() {
+  const [q, setQ] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [rows, setRows] = useState<LkOrder[] | null>(null);
+  const [err, setErr] = useState("");
+  const go = async () => {
+    if (!q.trim() || busy) return;
+    setBusy(true); setErr("");
+    try {
+      const j = await fetch(`/api/support-email/order-lookup?q=${encodeURIComponent(q.trim())}`).then((r) => r.json());
+      if (j.ok) setRows(j.orders); else setErr(j.error || "Failed");
+    } catch (e) { setErr(String((e as Error)?.message ?? e)); }
+    setBusy(false);
+  };
+  return (
+    <div style={{ padding: "8px 16px", borderBottom: "1px solid var(--line)", background: "#FBFCFE" }}>
+      <div style={{ display: "flex", gap: 6, alignItems: "center" }}>
+        <input value={q} onChange={(e) => setQ(e.target.value)} onKeyDown={(e) => { if (e.key === "Enter") go(); }}
+          placeholder="🔎 Tra đơn: gõ mã khách đưa (1983, #2050…)"
+          style={{ flex: 1, maxWidth: 330, fontSize: 12.5, padding: "6px 10px", border: "1px solid var(--line)", borderRadius: 8 }} />
+        <button onClick={go} disabled={busy} style={{ fontSize: 12, fontWeight: 700, border: "1px solid var(--line)", background: "#fff", borderRadius: 8, padding: "6px 12px", cursor: "pointer" }}>{busy ? "…" : "Tra"}</button>
+        {rows && <button onClick={() => { setRows(null); setQ(""); }} style={{ fontSize: 12, border: 0, background: "none", color: "var(--muted)", cursor: "pointer" }}>✕</button>}
+      </div>
+      {err && <div style={{ color: "var(--red)", fontSize: 12, marginTop: 6 }}>✗ {err}</div>}
+      {rows && !rows.length && <div style={{ color: "var(--muted)", fontSize: 12, marginTop: 6 }}>Không tìm thấy đơn nào khớp.</div>}
+      {(rows ?? []).map((o, i) => (
+        <div key={i} style={{ marginTop: 8, border: "1px solid var(--line)", borderRadius: 10, padding: "8px 12px", background: "#fff", fontSize: 12.5, lineHeight: 1.55 }}>
+          <b>#{o.shown}</b> · {o.store ?? o.platform} · {o.buyer || "?"} · đặt {o.orderedAt} ({o.ageDays} ngày){o.total ? <> · <b>{o.total}</b></> : null}
+          <div style={{ color: "var(--muted)" }}>
+            Trạng thái: <b style={{ color: "var(--ink)" }}>{o.status}</b>{o.production ? <> · sản xuất: {o.production}</> : null}
+            {o.tracking
+              ? <> · tracking: {o.tracking.url ? <a href={o.tracking.url} target="_blank" rel="noreferrer">{(o.tracking.carrier ? o.tracking.carrier + " " : "") + o.tracking.num}</a> : (o.tracking.carrier ? o.tracking.carrier + " " : "") + o.tracking.num}</>
+              : <> · <span style={{ color: "var(--red)" }}>chưa có tracking</span></>}
+          </div>
+          {o.items.map((it, k) => (
+            <div key={k} style={{ color: "var(--muted)" }}>
+              · {it.qty}x {it.title}{it.pers ? <span> — <i>{it.pers}</i></span> : <span style={{ color: "var(--red)" }}> — personalization TRỐNG</span>}
+            </div>
+          ))}
+          {o.shipTo && <div style={{ color: "var(--faint)" }}>Giao: {o.shipTo}</div>}
+        </div>
+      ))}
+    </div>
+  );
+}
+
 export default function InboxClient({ level, isAdmin, configured }: { level: number; isAdmin: boolean; configured: boolean }) {
   const [threads, setThreads] = useState<Thread[]>([]);
   const [accounts, setAccounts] = useState<Account[]>([]);
@@ -498,6 +547,8 @@ export default function InboxClient({ level, isAdmin, configured }: { level: num
 
         {/* CONVERSATION */}
         <div style={{ flex: 1, display: "flex", flexDirection: "column", minWidth: 0 }}>
+          {/* v738 · tra đơn thủ công — luôn hiện, kể cả chưa chọn mail */}
+          <OrderLookup />
           {!sel ? (
             <div style={{ margin: "auto", color: "var(--muted)", fontSize: 13 }}>Select an email.</div>
           ) : (
