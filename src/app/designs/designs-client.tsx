@@ -77,7 +77,13 @@ type Detail = {
 };
 
 const KINDS: [string, string][] = [["mockup", "Mockup"], ["design_front", "Design Front"], ["design_back", "Design Back"], ["video", "Video"]];
-const fmtDate = (s: string) => new Date(s).toISOString().slice(0, 16).replace("T", " ");
+// v740 · hiện GIỜ ĐỊA PHƯƠNG người xem — trước dùng toISOString() = giờ UTC nên design up
+// 10:20 sáng VN hiện "03:20" (user báo 08-12). List fetch phía client nên không lo lệch SSR.
+const fmtDate = (s: string) => {
+  const d = new Date(s);
+  const p = (n: number) => (n < 10 ? "0" + n : String(n));
+  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}`;
+};
 
 // Link R2 là cross-origin → thuộc tính download của <a> bị bỏ qua (trình duyệt sẽ mở ảnh).
 // Tải qua blob để ép tải xuống trực tiếp, đặt đúng tên file.
