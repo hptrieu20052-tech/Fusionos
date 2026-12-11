@@ -35,6 +35,12 @@ const ICONS: Record<string, (p: P) => JSX.Element> = {
       <rect x="3" y="5" width="18" height="14" rx="2" /><path d="m3 7 9 6 9-6" />
     </svg>
   ),
+  // v742 · Spy — trang riêng chuyên theo dõi/phân tích shop đối thủ (ống ngắm).
+  spy: (p: P) => (
+    <svg width={p.width ?? 18} height={p.height ?? 18} style={p.style} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round">
+      <circle cx="12" cy="12" r="7" /><circle cx="12" cy="12" r="2.2" /><path d="M12 2v3M12 19v3M2 12h3M19 12h3" />
+    </svg>
+  ),
   // v208 · Video Library — nav top-level, ngay cạnh Design Studio.
   videos: (p: P) => (
     <svg width={p.width ?? 18} height={p.height ?? 18} style={p.style} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round">

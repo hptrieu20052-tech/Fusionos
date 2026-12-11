@@ -49,6 +49,8 @@ export default async function RootLayout({ children }: { children: React.ReactNo
     // Scoring + Designer Stats: TẠM ẨN với admin (chưa dùng đến). Non-admin có quyền vẫn thấy. Route vẫn sống qua URL.
     ...(reviews && !isAdmin ? [{ href: "/reviews", label: "nav.reviews", icon: "reviews", section: "Operations" }] : []),
     ...(statsDesigners && !isAdmin ? [{ href: "/stats/designers", label: "nav.statsDesigners", icon: "statsDesigners", section: "Reports" }] : []),
+    // v742 · Spy — trang riêng chuyên phân tích shop đối thủ (Etsy). v743: CHỈ admin + seller.
+    ...(["admin", "seller"].indexOf(session.role) >= 0 ? [{ href: "/spy", label: "Spy", icon: "spy", section: "Reports" }] : []),
     // Finance: hiện theo QUYỀN admin set (không hardcode role) — khớp đúng guard của /finance.
     // Seller vẫn luôn thấy: API tự giới hạn số liệu về phần của riêng họ.
     ...(finance || session.role === "seller" ? [{ href: "/finance", label: "nav.finance", icon: "finance", section: "Reports" }] : []),

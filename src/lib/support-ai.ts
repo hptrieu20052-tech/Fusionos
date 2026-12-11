@@ -187,6 +187,15 @@ export async function decideDraft(draftId: string, action: "send" | "skip", via:
     if (d.tgChatId && d.tgMsgId) await editTelegramMessage(d.tgChatId, d.tgMsgId, `🚫 <b>Đã bỏ nháp</b> — trả lời tay trong FUSION nhé.\n${esc(d.draft.slice(0, 300))}…`);
     return "Đã bỏ nháp";
   }
+  // v741 · chống gửi TRÙNG: nếu thread đã có thư trả lời SAU khi nháp này được soạn (support đã rep
+  // tay trong FUSION, hoặc lần bấm nút cũ bị Telegram giao lại muộn) → huỷ nháp, không gửi nữa.
+  const [tchk] = await db.select({ dir: schema.supportEmailThreads.lastDirection, at: schema.supportEmailThreads.lastMessageAt })
+    .from(schema.supportEmailThreads).where(eq(schema.supportEmailThreads.id, d.threadId)).limit(1);
+  if (tchk && tchk.dir === "out" && new Date(tchk.at).getTime() > new Date(d.createdAt).getTime()) {
+    await db.update(schema.supportAiDrafts).set({ status: "dismissed", decidedVia: via, decidedAt: new Date() }).where(eq(schema.supportAiDrafts.id, draftId));
+    if (d.tgChatId && d.tgMsgId) await editTelegramMessage(d.tgChatId, d.tgMsgId, "↩️ <b>Thread này đã được trả lời rồi</b> — nháp đã huỷ để khách không nhận 2 thư.");
+    return "Thread đã được trả lời rồi — không gửi thêm";
+  }
   const vars = (d.variants ?? null) as AiOption[] | null;
   const chosen = vars && vars[pick] && vars[pick].body ? vars[pick] : { label: "", body: d.draft };
   // v735 · chốt chặn playbook: thư còn {{ }} hoặc tiếng Việt → bắt sửa trong FUSION, không gửi.

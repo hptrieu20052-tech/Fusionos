@@ -46,6 +46,12 @@ async function tick(req: NextRequest) {
   if (!ok) return NextResponse.json({ ok: false, error: "unauthorized" }, { status: 401 });
 
   const started = Date.now();
+  // v741 · Shop Research: bắn sang lambda RIÊNG (/api/cron/research) để chụp số liệu shop theo dõi —
+  // fire-and-forget, không await kết quả nên KHÔNG ăn ngân sách của tick (bài học starvation v714).
+  // Endpoint tự bỏ qua khi không có shop nào quá 20 giờ chưa chụp.
+  if (secret) {
+    fetch(`${req.nextUrl.origin}/api/cron/research?key=${encodeURIComponent(secret)}`, { signal: AbortSignal.timeout(2500) }).catch(() => {});
+  }
   const deadline = started + 50000; // chừa 10s an toàn trước maxDuration
 
   // v714 · CHIA NGÂN SÁCH TICK — vụ 03/12: vòng kéo đơn 60+ store nuốt trọn 50s MỌI tick nên

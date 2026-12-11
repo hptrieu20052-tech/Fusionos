@@ -10,7 +10,10 @@ import { jwtVerify } from "jose";
 // (thiếu/sai khoá là 404), nên mở public ở tầng middleware là an toàn.
 // /api/studio/public: wizard "Create Your Own" trên talewix.com — khách KHÔNG có session FUSION.
 // Route tự bảo vệ: settings.enabled + CORS theo origin + rate limit theo IP (v484).
-const PUBLIC = ["/login", "/api/auth/login", "/api/ingest", "/api/webhooks", "/api/ping", "/api/cron", "/journey/", "/api/tiktokshops/auth", "/api/tiktok/oauth/callback", "/api/feed/", "/api/studio/public"];
+// v741 · /api/telegram/webhook: Telegram gọi vào KHÔNG có cookie session → trước đây bị middleware trả 401,
+// nên nút duyệt ✅ Gửi / 🚫 Bỏ trên Telegram (AI support v730+) bấm không có tác dụng. Route tự bảo vệ bằng
+// header X-Telegram-Bot-Api-Secret-Token (= env TELEGRAM_WEBHOOK_SECRET) + kiểm tra chat id của nháp.
+const PUBLIC = ["/login", "/api/auth/login", "/api/ingest", "/api/webhooks", "/api/ping", "/api/cron", "/journey/", "/api/tiktokshops/auth", "/api/tiktok/oauth/callback", "/api/feed/", "/api/studio/public", "/api/telegram/webhook"];
 
 // Domain chính thức của app. Đặt env CANONICAL_HOST để đổi mà không sửa code.
 const CANONICAL_HOST = process.env.CANONICAL_HOST || "os.fusiondn.com";
