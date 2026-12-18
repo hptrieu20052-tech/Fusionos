@@ -662,12 +662,34 @@ function pushEmail(raw: string | null | undefined): string {
   return "orders@fusiondn.com";
 }
 
-// Printway BẮT BUỘC phone 8–15 chữ số (dù doc ghi optional). Etsy không cho SĐT người mua
-// → sanitize về chỉ-chữ-số; thiếu/không hợp lệ thì dùng placeholder 10 số (thực tế POD phổ biến).
-function pushPhone(raw: string | null | undefined): string {
+// Printway BẮT BUỘC phone. v745 (18-12-2026): Printway siết kiểm tra số điện thoại — placeholder
+// "123456789" (trước giờ gửi cho MỌI đơn, vì route push không truyền SĐT khách) bị từ chối
+// "Invalid phone number. Please enter 8–15 digits without special characters" → TOÀN BỘ đơn kẹt.
+// Luật thật của Printway không công bố (doc chỉ ghi "Shipping Phone"; số 9 chữ số đúng "8–15 digits"
+// vẫn bị chê), nên xử lý 2 lớp:
+//  (1) số mặc định là SỐ THẬT đúng định dạng, đổi được KHÔNG cần sửa code qua env
+//      PRINTWAY_DEFAULT_PHONE (chỉ chữ số) — không đặt thì dùng hotline công ty bên dưới;
+//  (2) nếu Printway vẫn báo lỗi phone → tự thử biến thể kế tiếp (10 số ↔ 11 số có mã nước 1)
+//      trước khi trả lỗi. Lỗi validate không tạo đơn nên thử lại không sợ trùng.
+const PW_FALLBACK_PHONE = "6613000894";
+function pwDefaultPhone(): string {
+  const env = (process.env.PRINTWAY_DEFAULT_PHONE ?? "").replace(/\D/g, "");
+  return env.length >= 8 && env.length <= 15 ? env : PW_FALLBACK_PHONE;
+}
+function pushPhoneCandidates(raw: string | null | undefined): string[] {
+  const out: string[] = [];
+  const add = (v: string) => { if (v.length >= 8 && v.length <= 15 && out.indexOf(v) < 0) out.push(v); };
+  const variants = (d: string) => {
+    add(d);
+    if (d.length === 10) add("1" + d);                             // US/CA: thêm mã nước
+    if (d.length === 11 && d.charAt(0) === "1") add(d.slice(1));   // US/CA: bỏ mã nước
+  };
+  // SĐT thật của khách (khi có): chỉ nhận nếu không phải số giả kiểu 0000000000 / 123456789.
   const digits = (raw ?? "").replace(/\D/g, "");
-  if (digits.length >= 8 && digits.length <= 15) return digits;
-  return "123456789"; // SĐT mặc định cho Printway khi đơn không có phone (theo yêu cầu)
+  const fake = /^(\d)\1+$/.test(digits) || "1234567890123456".indexOf(digits) === 0;
+  if (digits.length >= 8 && digits.length <= 15 && !fake) variants(digits);
+  variants(pwDefaultPhone());
+  return out;
 }
 
 /**
@@ -703,34 +725,49 @@ function printwayAdapter(): FulfillerAdapter {
       // CHỐNG TRÙNG: lần đẩy trước có thể đã tạo đơn bên Printway nhưng FUSION không nhận được
       // response. LƯU Ý: /transaction/order-list chỉ chứa đơn ĐÃ THANH TOÁN nên không dùng
       // pre-check được → bắt thẳng lỗi "has been existed" của create và coi là thành công.
-      let res: Awaited<ReturnType<typeof createPrintwayOrder>>;
-      try {
-        res = await createPrintwayOrder({ accessToken, endpoint: ctx.fulfiller.apiEndpoint }, {
-        order_id: orderExtNumber(o),
-        // KHÔNG gửi tiktok_order_type: Printway coi field này = đơn TikTok (chỉ ship US),
-        // đơn Etsy quốc tế sẽ bị chặn "Tiktok orders are currently available only for the US"
-        firstName: first,
-        lastName: last,
-        shipping_email: pushEmail(o.email),
-        shipping_phone: pushPhone(o.phone),
-        shipping_address1: o.addr1 || "",
-        shipping_address2: o.addr2 || undefined,
-        shipping_city: o.city || "",
-        shipping_province: state,
-        shipping_province_code: state,
-        shipping_zip: o.zip || "",
-        shipping_country: o.country || "United States",
-        shipping_country_code: toISO2(o.country || "United States"),
-        order_items: items,
-      });
-      } catch (e) {
-        const msg = String((e as Error)?.message ?? e);
-        if (/has been existed|already exist/i.test(msg)) {
-          // Đơn đã có bên Printway (từ lần đẩy timeout trước) → link vào đơn cũ, KHÔNG double.
-          // externalFfId = order_id mình gửi; webhook/poll dual-match theo order_name nên vẫn sync đủ.
-          res = { orderId: orderExtNumber(o), raw: { reused: true, message: msg } };
-        } else throw e;
+      let res: Awaited<ReturnType<typeof createPrintwayOrder>> | null = null;
+      // v745 · thử lần lượt các ứng viên SĐT; chỉ thử tiếp khi lỗi là về phone.
+      const phones = pushPhoneCandidates(o.phone);
+      let lastErr: unknown = null;
+      for (let pi = 0; pi < phones.length; pi++) {
+        try {
+          res = await createPrintwayOrder({ accessToken, endpoint: ctx.fulfiller.apiEndpoint }, {
+            order_id: orderExtNumber(o),
+            // KHÔNG gửi tiktok_order_type: Printway coi field này = đơn TikTok (chỉ ship US),
+            // đơn Etsy quốc tế sẽ bị chặn "Tiktok orders are currently available only for the US"
+            firstName: first,
+            lastName: last,
+            shipping_email: pushEmail(o.email),
+            shipping_phone: phones[pi],
+            shipping_address1: o.addr1 || "",
+            shipping_address2: o.addr2 || undefined,
+            shipping_city: o.city || "",
+            shipping_province: state,
+            shipping_province_code: state,
+            shipping_zip: o.zip || "",
+            shipping_country: o.country || "United States",
+            shipping_country_code: toISO2(o.country || "United States"),
+            order_items: items,
+          });
+          lastErr = null;
+          break;
+        } catch (e) {
+          const msg = String((e as Error)?.message ?? e);
+          if (/has been existed|already exist/i.test(msg)) {
+            // Đơn đã có bên Printway (từ lần đẩy timeout trước) → link vào đơn cũ, KHÔNG double.
+            // externalFfId = order_id mình gửi; webhook/poll dual-match theo order_name nên vẫn sync đủ.
+            res = { orderId: orderExtNumber(o), raw: { reused: true, message: msg } };
+            lastErr = null;
+            break;
+          }
+          lastErr = e;
+          if (!/phone/i.test(msg)) break; // lỗi khác (SKU, địa chỉ…) → không thử số khác
+          if (pi === phones.length - 1) {
+            lastErr = new Error(`${msg} (tried ${phones.join(", ")} — set env PRINTWAY_DEFAULT_PHONE to a number Printway accepts)`);
+          }
+        }
       }
+      if (!res) throw lastErr ?? new Error("Printway create order failed");
 
       // Giá THẬT từ calculate-price (mapping Printway không có giá) — fail thì giữ giá mapping
       let realBase: number | undefined, realShip: number | undefined;
