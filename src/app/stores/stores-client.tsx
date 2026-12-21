@@ -22,7 +22,7 @@ type Store = {
   woocommerce?: { storeUrl: string; hasKeys: boolean; lastSyncAt: string | null };
   amazon?: { region: string; marketplaceId: string; sellerId: string; lwaClientId: string; hasSecret: boolean; hasRefresh: boolean; configured: boolean; lastSyncAt: string | null };
 };
-type Opt = { id: string; name: string };
+type Opt = { id: string; name: string; inactive?: boolean }; // v746 · inactive = tài khoản leave/disabled
 
 const MKS: [string, string][] = [["tiktok", "TikTok Shop"], ["amazon", "Amazon"], ["etsy", "Etsy"], ["shopify", "Shopify"], ["shopbase", "ShopBase"], ["woocommerce", "WooCommerce"], ["other", "Other"]];
 const CONNECT: [string, string][] = [["extension", "Chrome Extension"], ["api", "API"], ["excel", "Excel Import"]];
@@ -43,6 +43,8 @@ export function StoresClient({ canAdd, role }: { canAdd: boolean; role: string }
   const confirm = useConfirm();
   const [stores, setStores] = useState<Store[]>([]);
   const [sellers, setSellers] = useState<Opt[]>([]);
+  // v746 · dropdown chỉ liệt kê seller còn hoạt động; `sellers` đầy đủ chỉ dùng để tra tên trong modal Edit.
+  const activeSellers = sellers.filter((s) => !s.inactive);
   const [scoped, setScoped] = useState(false);
   const [fSeller, setFSeller] = useState(""); const [fMk, setFMk] = useState("");
   const [showAdd, setShowAdd] = useState(false);
@@ -91,12 +93,12 @@ export function StoresClient({ canAdd, role }: { canAdd: boolean; role: string }
       {/* Filter */}
       <div className="card" style={{ padding: "16px 18px", marginBottom: 14 }}>
         <div className="filters">
-          {!(scoped && sellers.length <= 1) && (
+          {!(scoped && activeSellers.length <= 1) && (
           <div className="field">
             <label>{t("c.seller")}</label>
             <select value={fSeller} onChange={(e) => setFSeller(e.target.value)}>
               <option value="">All</option>
-              {sellers.map((s) => <option key={s.id} value={s.id}>{s.name}</option>)}
+              {activeSellers.map((s) => <option key={s.id} value={s.id}>{s.name}</option>)}
             </select>
           </div>
           )}
@@ -187,7 +189,7 @@ export function StoresClient({ canAdd, role }: { canAdd: boolean; role: string }
         })}
       </div>
 
-      {showAdd && <AddStoreModal sellers={sellers} isSeller={role === "seller"} close={() => setShowAdd(false)} reload={load} flash={flash} />}
+      {showAdd && <AddStoreModal sellers={activeSellers} isSeller={role === "seller"} close={() => setShowAdd(false)} reload={load} flash={flash} />}
       {edit && <EditStoreModal store={edit} sellers={sellers} isSeller={role === "seller"} close={() => setEdit(null)} reload={load} flash={flash} />}
     </>
   );
@@ -518,14 +520,15 @@ function EditStoreModal({ store, sellers, isSeller, close, reload, flash }: { st
       <div className="m-stack-sm" style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 12 }}>
         <L label={t("st.storeName")}><input value={f.name} onChange={(e) => setF({ ...f, name: e.target.value })} style={inp} /></L>
         <L label={t("st.status")}><select value={f.status} onChange={(e) => setF({ ...f, status: e.target.value })} style={inp}><option value="active">Active</option><option value="warning">Warning</option><option value="suspended">Suspended</option><option value="pending">Pending</option></select></L>
-        {!isSeller && <L label="Seller"><select value={f.sellerId} onChange={(e) => setF({ ...f, sellerId: e.target.value })} style={inp}><option value="">—</option>{sellers.map((s) => <option key={s.id} value={s.id}>{s.name}</option>)}</select></L>}
+        {!isSeller && <L label="Seller"><select value={f.sellerId} onChange={(e) => setF({ ...f, sellerId: e.target.value })} style={inp}><option value="">—</option>{sellers.filter((s) => !s.inactive || s.id === store.sellerId).map((s) => <option key={s.id} value={s.id}>{s.name}{s.inactive ? " (inactive)" : ""}</option>)}</select></L>}
       </div>
       {/* v458 · Share store cho nhiều seller cùng thấy + dùng (chỉ Shopify/ShopBase; lưu khi bấm Save) */}
       {canShare && (
         <L label="Sellers with access (share store)">
           <div style={{ display: "flex", flexWrap: "wrap", gap: 6, alignItems: "center" }}>
             {members.map((id) => {
-              const nm = sellers.find((x) => x.id === id)?.name ?? id.slice(0, 8);
+              const mem = sellers.find((x) => x.id === id);
+              const nm = mem ? mem.name + (mem.inactive ? " (inactive)" : "") : id.slice(0, 8);
               return (
                 <span key={id} style={{ display: "inline-flex", alignItems: "center", gap: 6, background: "#EDF3FF", color: "#1D4ED8", borderRadius: 999, padding: "3px 6px 3px 10px", fontSize: 12, fontWeight: 700 }}>
                   {nm}
@@ -538,7 +541,7 @@ function EditStoreModal({ store, sellers, isSeller, close, reload, flash }: { st
             <select value={memPick} onChange={(e) => { const v = e.target.value; if (v && !members.includes(v)) setMembers((m) => [...m, v]); setMemPick(""); }}
               style={{ ...inp, width: "auto", minWidth: 140, padding: "5px 8px", fontSize: 12 }}>
               <option value="">+ Add seller…</option>
-              {sellers.filter((x) => !members.includes(x.id) && x.id !== f.sellerId).map((x) => <option key={x.id} value={x.id}>{x.name}</option>)}
+              {sellers.filter((x) => !x.inactive && !members.includes(x.id) && x.id !== f.sellerId).map((x) => <option key={x.id} value={x.id}>{x.name}</option>)}
             </select>
           </div>
         </L>

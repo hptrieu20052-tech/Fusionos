@@ -49,7 +49,8 @@ async function tick(req: NextRequest) {
   // v741 · Shop Research: bắn sang lambda RIÊNG (/api/cron/research) để chụp số liệu shop theo dõi —
   // fire-and-forget, không await kết quả nên KHÔNG ăn ngân sách của tick (bài học starvation v714).
   // Endpoint tự bỏ qua khi không có shop nào quá 20 giờ chưa chụp.
-  if (secret) {
+  // v747 · Spy tạm ẩn → không bắn nữa (khỏi tốn 1 lượt gọi mỗi tick). Bật lại: env SPY_ENABLED=1.
+  if (secret && process.env.SPY_ENABLED === "1") {
     fetch(`${req.nextUrl.origin}/api/cron/research?key=${encodeURIComponent(secret)}`, { signal: AbortSignal.timeout(2500) }).catch(() => {});
   }
   const deadline = started + 50000; // chừa 10s an toàn trước maxDuration

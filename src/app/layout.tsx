@@ -50,7 +50,8 @@ export default async function RootLayout({ children }: { children: React.ReactNo
     ...(reviews && !isAdmin ? [{ href: "/reviews", label: "nav.reviews", icon: "reviews", section: "Operations" }] : []),
     ...(statsDesigners && !isAdmin ? [{ href: "/stats/designers", label: "nav.statsDesigners", icon: "statsDesigners", section: "Reports" }] : []),
     // v742 · Spy — trang riêng chuyên phân tích shop đối thủ (Etsy). v743: CHỈ admin + seller.
-    ...(["admin", "seller"].indexOf(session.role) >= 0 ? [{ href: "/spy", label: "Spy", icon: "spy", section: "Reports" }] : []),
+    // v747 · TẠM ẨN (chưa có nguồn dữ liệu hợp lệ). Bật lại: env SPY_ENABLED=1 + Redeploy.
+    ...(process.env.SPY_ENABLED === "1" && ["admin", "seller"].indexOf(session.role) >= 0 ? [{ href: "/spy", label: "Spy", icon: "spy", section: "Reports" }] : []),
     // Finance: hiện theo QUYỀN admin set (không hardcode role) — khớp đúng guard của /finance.
     // Seller vẫn luôn thấy: API tự giới hạn số liệu về phần của riêng họ.
     ...(finance || session.role === "seller" ? [{ href: "/finance", label: "nav.finance", icon: "finance", section: "Reports" }] : []),

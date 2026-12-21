@@ -17,6 +17,8 @@ export async function GET(req: NextRequest) {
     const session = await getSession();
     if (!session || session.role !== "admin") return NextResponse.json({ ok: false, error: "unauthorized" }, { status: 401 });
   }
+  // v747 · Spy tạm ẩn → không chụp số liệu (không gọi ra ngoài) cho tới khi bật lại bằng env SPY_ENABLED=1.
+  if (process.env.SPY_ENABLED !== "1") return NextResponse.json({ ok: true, skipped: "spy disabled" });
   try { return NextResponse.json(await snapshotNextStale()); }
   catch (e) { return NextResponse.json({ ok: false, error: String((e as Error)?.message ?? e).slice(0, 200) }); }
 }

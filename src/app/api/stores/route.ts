@@ -52,9 +52,12 @@ export async function GET(req: NextRequest) {
   const memMap = new Map<string, string[]>();
   for (const m of memRows) memMap.set(m.storeId, [...(memMap.get(m.storeId) ?? []), m.userId]);
 
-  const sellers = await db.select({ id: schema.users.id, name: schema.users.fullName })
+  // v746 · kèm cờ inactive (status leave/disabled): client ẩn khỏi các dropdown chọn seller,
+  // nhưng vẫn tra được TÊN cho store cũ / chip share của người đã nghỉ (không hiện mã id).
+  const sellerRows = await db.select({ id: schema.users.id, name: schema.users.fullName, status: schema.users.status })
     .from(schema.users)
     .where(scopeIds ? and(eq(schema.users.role, "seller"), inArray(schema.users.id, scopeIds)) : eq(schema.users.role, "seller"));
+  const sellers = sellerRows.map((u) => ({ id: u.id, name: u.name, inactive: u.status === "leave" || u.status === "disabled" }));
 
   return NextResponse.json({
     ok: true,
