@@ -95,6 +95,7 @@ export async function GET(req: NextRequest) {
     // Gợi ý điền sẵn từ Shopify (tên shop, domain chính, email gửi khách) — người dùng xem lại rồi mới lưu.
     suggest: live?.shop ? { brand: live.shop.name, domain: live.shop.domain, email: live.shop.email } : null,
     applied: stored.applied,
+    published: stored.published,
     live, liveError,
     kits: kits.map((k) => ({ id: k.id, name: k.name })),
     items: itemList(),
@@ -163,15 +164,21 @@ export async function POST(req: NextRequest) {
     try { await saveStoreKit(store.id, { profile }); }
     catch (e) { return NextResponse.json({ ok: false, error: String((e as Error)?.message ?? e).slice(0, 220) }, { status: 400 }); }
 
-    const results = await applyKit(cred, kit, profile, keys, overwrite);
-    const applied = { at: new Date().toISOString(), by: session.name, kit: kit.id, results };
-    await saveStoreKit(store.id, { applied }).catch(() => {});
+    // v750 · mục FUSION từng publish lên store này được publish lại (cập nhật theo thông tin mới) mà không cần bật ghi đè.
+    const before = await loadStoreKit(store.id);
+    const results = await applyKit(cred, kit, profile, keys, overwrite, Object.keys(before.published));
+    const at = new Date().toISOString();
+    const applied = { at, by: session.name, kit: kit.id, results };
+    const published: Record<string, string> = {};
+    results.forEach((r) => { if (r.status === "written") published[r.key] = at; });
+    await saveStoreKit(store.id, { applied, published }).catch(() => {});
     let live: KitLive | null = null;
     try { live = await readKitLive(cred); } catch { live = null; }
     // Trả luôn checklist mới để phần "Policies published…" trên cùng đổi trạng thái ngay sau khi publish.
     const [after, counts] = await Promise.all([loadStoreKit(store.id), kitCounts(store.id, profile.email)]);
     return NextResponse.json({
       ok: !results.some((r) => r.status === "error"), results, applied, live,
+      published: after.published,
       checklist: buildChecklist(live, true, counts, after.checks),
     });
   }

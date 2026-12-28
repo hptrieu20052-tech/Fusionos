@@ -77,7 +77,11 @@ export async function GET(req: NextRequest) {
   if (status && (schema.orders.status.enumValues as readonly string[]).includes(status)) listConds.push(sql`o.status = ${status}::order_status`);
   const where = listConds.length ? listConds.reduce((a, c) => sql`${a} AND ${c}`) : sql`TRUE`;
 
-  const storeFilter = scopeIds ? sql` WHERE seller_id IN (${sql.join(scopeIds.map((x) => sql`${x}::uuid`), sql`, `)})` : sql``;
+  // v751 · danh sách store (ô chọn store) bỏ store đã xoá mềm. Bộ lọc theo ĐƠN (filterStores bên dưới) giữ nguyên:
+  // store đã xoá mà còn đơn cũ thì vẫn lọc được đơn của nó.
+  const storeFilter = scopeIds
+    ? sql` WHERE status <> 'deleted' AND seller_id IN (${sql.join(scopeIds.map((x) => sql`${x}::uuid`), sql`, `)})`
+    : sql` WHERE status <> 'deleted'`;
   const EMPTY = Promise.resolve({ rows: [] as Record<string, unknown>[] });
 
   // ĐỢT 1 — mọi truy vấn KHÔNG phụ thuộc danh sách đơn chạy SONG SONG (bỏ waterfall, gồm cả 3 facet cascade).

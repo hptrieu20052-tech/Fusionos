@@ -361,38 +361,62 @@ export function kitSlug(name: string): string {
 // ---------------------------------------------------------------------------
 export type KitApplied = { at: string; by: string; kit: string; results: KitResult[] };
 // checks = các bước setup LÀM TAY mà người dùng đã tick (bước tự kiểm tra được thì không lưu ở đây).
-export type KitStored = { profile: KitProfile | null; applied: KitApplied | null; checks: Record<string, boolean>; migrated: boolean };
+// v750 · published = mục nào FUSION ĐÃ TỰ publish lên store này (key → thời điểm). Mục có trong map được
+// phép publish LẠI theo thông tin store mới mà không cần bật "ghi đè" (nội dung đó vốn do FUSION ghi).
+export type KitStored = { profile: KitProfile | null; applied: KitApplied | null; checks: Record<string, boolean>; published: Record<string, string>; migrated: boolean };
 
 function cleanChecks(raw: unknown): Record<string, boolean> {
   const r = (raw && typeof raw === "object" ? raw : {}) as Record<string, unknown>;
   const out: Record<string, boolean> = {};
   for (let i = 0; i < MANUAL_CHECK_KEYS.length; i++) if (r[MANUAL_CHECK_KEYS[i]] === true) out[MANUAL_CHECK_KEYS[i]] = true;
+  // v750 · checklist gộp bước: tick cũ (v748) chỉ chuyển sang khi ĐỦ các bước con đã tick.
+  if (r.acct_plan === true && r.acct_payments === true) out.acct_billing = true;
+  if (r.sf_theme === true && r.sf_logo === true && r.sf_footer === true) out.sf_design = true;
+  return out;
+}
+const ALL_KIT_KEYS = (): string[] => KIT_ITEMS.map((it) => it.key as string).concat(KIT_MENUS.map((m) => m.key));
+function cleanPublished(raw: unknown): Record<string, string> {
+  const r = (raw && typeof raw === "object" ? raw : {}) as Record<string, unknown>;
+  const out: Record<string, string> = {};
+  const keys = ALL_KIT_KEYS();
+  for (let i = 0; i < keys.length; i++) if (typeof r[keys[i]] === "string" && r[keys[i]]) out[keys[i]] = String(r[keys[i]]).slice(0, 40);
   return out;
 }
 
 export async function loadStoreKit(storeId: string): Promise<KitStored> {
   try {
     const rs = await db.execute(sql`SELECT kit_profile FROM stores WHERE id = ${storeId}::uuid`);
-    const raw = ((rs.rows[0] as { kit_profile?: unknown } | undefined)?.kit_profile ?? null) as { profile?: unknown; applied?: unknown; checks?: unknown } | null;
+    const raw = ((rs.rows[0] as { kit_profile?: unknown } | undefined)?.kit_profile ?? null) as { profile?: unknown; applied?: unknown; checks?: unknown; published?: unknown } | null;
+    // Store publish từ v748 chưa có map published → suy từ kết quả lần publish gần nhất.
+    const published = cleanPublished(raw?.published);
+    const applied = raw && raw.applied ? (raw.applied as KitApplied) : null;
+    if (applied && Array.isArray(applied.results)) {
+      for (let i = 0; i < applied.results.length; i++) {
+        const r = applied.results[i];
+        if (r && r.status === "written" && !published[r.key] && ALL_KIT_KEYS().indexOf(r.key) >= 0) published[r.key] = String(applied.at ?? "");
+      }
+    }
     return {
       profile: raw && raw.profile ? cleanProfile(raw.profile) : null,
-      applied: raw && raw.applied ? (raw.applied as KitApplied) : null,
+      applied,
       checks: cleanChecks(raw?.checks),
+      published,
       migrated: true,
     };
   } catch (e) {
     if (!isMissingRelation(e)) throw e;
-    return { profile: null, applied: null, checks: {}, migrated: false };
+    return { profile: null, applied: null, checks: {}, published: {}, migrated: false };
   }
 }
 
-export async function saveStoreKit(storeId: string, patch: { profile?: KitProfile; applied?: KitApplied; checks?: Record<string, boolean> }): Promise<void> {
+export async function saveStoreKit(storeId: string, patch: { profile?: KitProfile; applied?: KitApplied; checks?: Record<string, boolean>; published?: Record<string, string> }): Promise<void> {
   const cur = await loadStoreKit(storeId);
   if (!cur.migrated) throw new Error("Database is missing the v748 migration — run MIGRATION_v748_store_kit.sql first");
   const next = {
     profile: patch.profile ?? cur.profile,
     applied: patch.applied ?? cur.applied,
     checks: patch.checks ? cleanChecks(patch.checks) : cur.checks,
+    published: patch.published ? cleanPublished({ ...cur.published, ...patch.published }) : cur.published,
   };
   await db.execute(sql`UPDATE stores SET kit_profile = ${JSON.stringify(next)}::jsonb WHERE id = ${storeId}::uuid`);
 }
@@ -402,45 +426,40 @@ export async function saveStoreKit(storeId: string, patch: { profile?: KitProfil
 //  auto=true: FUSION tự kiểm tra (đọc Shopify / DB) — done=null nghĩa là KHÔNG kiểm tra được
 //  (thiếu quyền, chưa kết nối) chứ không phải "chưa xong". auto=false: người dùng tick tay.
 // ---------------------------------------------------------------------------
-export type KitCheck = { key: string; group: string; label: string; hint: string; auto: boolean; done: boolean | null; detail: string };
-export const MANUAL_CHECK_KEYS = ["acct_plan", "acct_payments", "sf_theme", "sf_logo", "sf_footer", "sf_shipping", "gl_pixel"];
+export type KitCheck = { key: string; group: string; label: string; hint: string; auto: boolean; done: boolean | null; detail: string; action?: "webhooks" | "publish" };
+// v750 · 18 bước rút còn 12 (user: "Sao nhiều vậy"): gộp plan+payments, app+scope, policy+trang+menu, theme+logo+footer.
+export const MANUAL_CHECK_KEYS = ["acct_billing", "sf_design", "sf_shipping", "gl_pixel"];
 export type KitCounts = { orders: number | null; products: number | null; mailbox: boolean | null };
 
 export function buildChecklist(live: KitLive | null, connected: boolean, counts: KitCounts, manual: Record<string, boolean>): KitCheck[] {
-  const have = (keys: string[]): boolean | null => {
-    if (!live) return null;
-    return keys.every((k) => !!live.items.filter((x) => x.key === k)[0]?.exists);
-  };
   const shop = live?.shop ?? null;
   const man = (key: string, group: string, label: string, hint: string, detail: string): KitCheck =>
     ({ key, group, label, hint, auto: false, done: manual[key] === true, detail });
-  const auto = (key: string, group: string, label: string, hint: string, done: boolean | null, detail: string): KitCheck =>
-    ({ key, group, label, hint, auto: true, done, detail });
+  const auto = (key: string, group: string, label: string, hint: string, done: boolean | null, detail: string, action?: "webhooks" | "publish"): KitCheck =>
+    ({ key, group, label, hint, auto: true, done, detail, action });
   const A = "Shopify account", B = "FUSION connection", C = "Storefront", D = "Go live";
-  const policyKeys = KIT_ITEMS.filter((it) => it.kind === "policy").map((it) => it.key as string);
-  const pageKeys = KIT_ITEMS.filter((it) => it.kind === "page").map((it) => it.key as string);
+  const total = KIT_ITEMS.length + KIT_MENUS.length;
+  const have = live ? live.items.filter((x) => x.exists).length : 0;
+  // App: đã kết nối VÀ đủ quyền ghi. Không đọc được danh sách quyền thì chỉ xét kết nối.
+  const appDone = !connected ? false : !shop ? (live ? false : null) : (live && live.scopes ? live.missingScopes.length === 0 : true);
   return [
-    man("acct_plan", A, "Shopify plan selected", "Choose a paid plan so the store can take orders.", shop && shop.plan ? `Shopify reports: ${shop.plan}` : ""),
-    man("acct_payments", A, "Payments activated", "Shopify Payments or PayPal: finish identity and bank verification yourself, then place one real test payment.", ""),
+    man("acct_billing", A, "Plan and payments active", "Choose a paid plan, then activate Shopify Payments or PayPal (identity and bank checks are yours to do) and place one real test payment.", shop && shop.plan ? `Shopify reports plan: ${shop.plan}` : ""),
     auto("acct_domain", A, "Custom domain connected", "Buy the domain and set it as primary in Shopify → Settings → Domains.",
       shop && shop.domain && shop.myshopifyDomain ? shop.domain !== shop.myshopifyDomain : null, shop ? shop.domain : ""),
     auto("acct_password", A, "Storefront password removed", "Online Store → Preferences → turn off password protection.",
       shop && shop.passwordEnabled !== null ? !shop.passwordEnabled : null, ""),
-    auto("fx_app", B, "Shopify app connected", "Store settings → Save app → Check connection.", connected ? !!shop : false, shop ? shop.myshopifyDomain : ""),
-    auto("fx_scopes", B, "App can write policies, pages and menus", "Add the missing scopes in the Shopify Dev Dashboard and release a new app version.",
-      live && live.scopes ? live.missingScopes.length === 0 : null, live && live.missingScopes.length ? `Missing: ${live.missingScopes.join(", ")}` : ""),
-    auto("fx_webhooks", B, "Order webhooks registered", "Store settings → Register webhooks, so new orders arrive in FUSION.", live ? live.webhookOk : null, ""),
-    man("sf_theme", C, "Master theme installed and published", "Upload the master theme file in Online Store → Themes, then publish it.", live && live.mainTheme ? `Live theme: ${live.mainTheme}` : ""),
-    man("sf_logo", C, "Logo and brand colours set", "Theme editor → header logo and colours. Not available through the API.", ""),
-    auto("sf_policies", C, "Policies published", "Section 2 below: publish the five policies.", have(policyKeys), ""),
-    auto("sf_pages", C, "About, Contact and IP pages published", "Section 2 below: publish the three pages.", have(pageKeys), ""),
-    auto("sf_menus", C, "Footer menus created", "Section 2 below: creates fusion-policies and fusion-info.", have(KIT_MENUS.map((m) => m.key)), ""),
-    man("sf_footer", C, "Footer points to the two menus", "Theme editor → Footer → choose \"Terms & Policy\" and \"Information\". Done once in the master theme.", ""),
+    auto("fx_app", B, "Shopify app connected with full access",
+      live && live.missingScopes.length ? "Add the missing scopes in the Shopify Dev Dashboard, release a new app version and approve it in the store admin." : "Store settings → Save app → Check connection.",
+      appDone, live && live.missingScopes.length ? `Missing: ${live.missingScopes.join(", ")}` : shop ? shop.myshopifyDomain : ""),
+    auto("fx_webhooks", B, "Order webhooks registered", "Needed for new orders to arrive in FUSION. The app must have Protected customer data access first.", live ? live.webhookOk : null, "", "webhooks"),
+    auto("sf_content", C, "Policies, pages and footer menus published", "Fill the store details, then publish in section 2.",
+      live ? have === total : null, live && have > 0 && have < total ? `${have} of ${total} on the store` : "", "publish"),
+    man("sf_design", C, "Theme ready: master theme, logo, footer menus", "Upload and publish the master theme, set the logo and colours, and point the footer to \"Terms & Policy\" and \"Information\".", live && live.mainTheme ? `Live theme: ${live.mainTheme}` : ""),
     man("sf_shipping", C, "Shipping rates set", "Settings → Shipping. Rates and delivery times must match the Shipping Policy.", ""),
     auto("gl_product", D, "At least one product is active", "Push a product from Manage Products and set it to Active.",
       counts.products === null ? null : counts.products > 0, counts.products ? `${counts.products} active` : ""),
     man("gl_pixel", D, "Pixel / Conversions API connected", "Connect the ad pixel in Shopify and confirm a test Purchase event.", ""),
-    auto("gl_support", D, "Support mailbox added in FUSION", "Customer Emails → add the mailbox of the support email above.", counts.mailbox, ""),
+    auto("gl_support", D, "Support mailbox added in FUSION", "Customer Emails → add the mailbox of the support email.", counts.mailbox, ""),
     auto("gl_testorder", D, "Test order received in FUSION", "Place one order on the store and check it shows up in Orders.",
       counts.orders === null ? null : counts.orders > 0, counts.orders ? `${counts.orders} order(s)` : ""),
   ];
@@ -576,11 +595,13 @@ export type KitResult = { key: string; label: string; status: "written" | "skipp
  * Trả kết quả từng mục; không ném lỗi cho 1 mục hỏng (mục khác vẫn chạy).
  */
 export async function applyKit(
-  cred: ShopifyCred, kit: KitDef, profile: KitProfile, keys: string[], overwrite: boolean,
+  cred: ShopifyCred, kit: KitDef, profile: KitProfile, keys: string[], overwrite: boolean, ownKeys: string[] = [],
 ): Promise<KitResult[]> {
   const vars = kitVars(profile);
   const results: KitResult[] = [];
   const want = (k: string) => keys.indexOf(k) >= 0;
+  // v750 · được thay nội dung đang có khi: người dùng bật ghi đè, HOẶC mục đó do chính FUSION publish trước đây.
+  const mayReplace = (k: string) => overwrite || ownKeys.indexOf(k) >= 0;
 
   const policyItems = KIT_ITEMS.filter((it) => it.kind === "policy" && want(it.key));
   if (policyItems.length) {
@@ -592,7 +613,7 @@ export async function applyKit(
       try {
         if (!current) throw new Error("cannot read current policies — " + readErr);
         const cur = current.filter((x) => x.type === it.policyType)[0];
-        if (cur && textLen(cur.body) > 0 && !overwrite) { results.push({ key: it.key, label: it.label, status: "skipped", detail: "store already has this policy" }); continue; }
+        if (cur && textLen(cur.body) > 0 && !mayReplace(it.key)) { results.push({ key: it.key, label: it.label, status: "skipped", detail: "store already has this policy" }); continue; }
         const r = renderKitText(kit.items[it.key].body, vars);
         if (r.missing.length) throw new Error("template has empty placeholders: " + r.missing.join(", "));
         const d = await shopifyGraphQL<{ shopPolicyUpdate?: { userErrors?: UserErr[] } }>(cred,
@@ -614,7 +635,7 @@ export async function applyKit(
       try {
         if (!current) throw new Error("cannot read current pages — " + readErr);
         const cur = current.filter((x) => x.handle === it.handle)[0];
-        if (cur && !overwrite) { results.push({ key: it.key, label: it.label, status: "skipped", detail: "store already has this page" }); continue; }
+        if (cur && !mayReplace(it.key)) { results.push({ key: it.key, label: it.label, status: "skipped", detail: "store already has this page" }); continue; }
         const r = renderKitText(kit.items[it.key].body, vars);
         if (r.missing.length) throw new Error("template has empty placeholders: " + r.missing.join(", "));
         const title = kit.items[it.key].title;
@@ -647,7 +668,7 @@ export async function applyKit(
       try {
         if (!current) throw new Error("cannot read current menus — " + readErr);
         const cur = current.filter((x) => x.handle === mn.handle)[0];
-        if (cur && !overwrite) { results.push({ key: mn.key, label, status: "skipped", detail: "store already has this menu" }); continue; }
+        if (cur && !mayReplace(mn.key)) { results.push({ key: mn.key, label, status: "skipped", detail: "store already has this menu" }); continue; }
         // Link kiểu HTTP + đường dẫn tương đối: không phụ thuộc id của policy/page, đổi domain vẫn đúng.
         const items = mn.items.map((k) => {
           const def = KIT_ITEMS.filter((x) => x.key === k)[0];

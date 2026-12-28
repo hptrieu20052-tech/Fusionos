@@ -1,7 +1,7 @@
 import { getSession } from "@/lib/auth";
 import { levelOf } from "@/lib/rbac";
 import { db, schema } from "@/lib/db";
-import { and, inArray } from "drizzle-orm";
+import { and, inArray, ne } from "drizzle-orm";
 import { storeOwnerScopeIds } from "@/lib/scope";
 import { ProductSalesClient } from "./products-client";
 
@@ -18,7 +18,9 @@ export default async function ProductSalesPage() {
 
   // Danh sách store/seller cho bộ lọc — theo scope (seller chỉ store mình, admin tất cả).
   const scopeIds = await storeOwnerScopeIds(session);
-  const conds = scopeIds ? [inArray(schema.stores.sellerId, scopeIds)] : [];
+  // v751 · store đã xoá mềm (status='deleted') không được hiện trong ô chọn / bộ lọc store.
+  const notDeleted = ne(schema.stores.status, "deleted" as never);
+  const conds = scopeIds ? [notDeleted, inArray(schema.stores.sellerId, scopeIds)] : [notDeleted];
   const storeRows = await db.select({ id: schema.stores.id, name: schema.stores.name, sellerId: schema.stores.sellerId, marketplace: schema.stores.marketplace })
     .from(schema.stores).where(conds.length ? and(...conds) : undefined);
   const stores = storeRows.map((s) => ({ id: s.id, name: s.name, sellerId: s.sellerId, platform: s.marketplace as string | null }));

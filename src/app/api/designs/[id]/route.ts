@@ -37,7 +37,8 @@ export async function GET(_req: NextRequest, { params }: { params: { id: string 
 
   // Data cho các dropdown trong modal
   const people = (await db.execute(sql`SELECT id, full_name AS name, role FROM users WHERE role IN ('seller','designer','content') AND status='active' ORDER BY full_name`)).rows as { id: string; name: string; role: string }[];
-  const storesR = (await db.execute(sql`SELECT id, name FROM stores ORDER BY name`)).rows;
+  // v751 · bỏ store đã xoá mềm khỏi ô chọn; riêng store ĐANG gắn với design thì giữ để modal không hiện trống.
+  const storesR = (await db.execute(sql`SELECT id, name FROM stores WHERE status <> 'deleted' OR id = ${d.storeId ?? null}::uuid ORDER BY name`)).rows;
 
   return NextResponse.json({
     ok: true,

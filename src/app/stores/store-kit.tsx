@@ -1,5 +1,5 @@
 "use client";
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { useConfirm, usePrompt } from "@/components/confirm-provider";
 
 // v748 · STORE TEMPLATE — mở từ phần setting của 1 store Shopify (trang Stores).
@@ -13,12 +13,13 @@ type Item = { key: string; label: string; kind: string; path: string };
 type LiveItem = { key: string; exists: boolean; id: string | null; chars: number; url: string | null };
 type Live = { shop: { name: string; domain: string; email: string } | null; scopes: string[] | null; missingScopes: string[]; items: LiveItem[]; errors: string[] };
 type Result = { key: string; label: string; status: "written" | "skipped" | "error"; detail: string };
-type Check = { key: string; group: string; label: string; hint: string; auto: boolean; done: boolean | null; detail: string };
+type Check = { key: string; group: string; label: string; hint: string; auto: boolean; done: boolean | null; detail: string; action?: "webhooks" | "publish" };
 type Other = { id: string; name: string; company: string; address: string; phone: string; hours: string; state: string; kit: string };
 type State = {
   migrated: boolean; storeName: string; connected: boolean; checklist: Check[]; profile: Profile; hasProfile: boolean;
   suggest: { brand: string; domain: string; email: string } | null;
   applied: { at: string; by: string; kit: string; results: Result[] } | null;
+  published?: Record<string, string>; // v750 · mục FUSION đã publish lên store này (key → thời điểm)
   live: Live | null; liveError: string; kits: { id: string; name: string }[]; items: Item[]; fields: Field[];
   others: Other[]; canEditTemplates: boolean; canWrite: boolean;
 };
@@ -113,28 +114,51 @@ export function StoreKitModal({ storeId, close, flash }: { storeId: string; clos
     setPreview({ key, title: String(j.title ?? ""), html: String(j.html ?? ""), missing: (j.missing ?? []) as string[] });
   };
 
-  const publish = async () => {
-    if (!st || !p || !sel.length) return;
-    const labels = st.items.filter((it) => sel.indexOf(it.key) >= 0).map((it) => it.label);
-    const replacing = overwrite ? st.items.filter((it) => sel.indexOf(it.key) >= 0 && liveOf(st.live, it.key)?.exists).map((it) => it.label) : [];
+  // v750 · mục FUSION đã publish trước đây (own) được publish LẠI theo thông tin mới mà không cần bật ghi đè.
+  const own = (key: string) => !!(st && st.published && st.published[key]);
+  const ownKeys = st ? st.items.filter((it) => own(it.key) && liveOf(st.live, it.key)?.exists).map((it) => it.key) : [];
+
+  const publish = async (only?: string[]) => {
+    const keys = only ?? sel;
+    if (!st || !p || !keys.length) return;
+    const picked = st.items.filter((it) => keys.indexOf(it.key) >= 0);
+    const labels = picked.map((it) => it.label);
+    const exists = picked.filter((it) => liveOf(st.live, it.key)?.exists);
+    const updating = exists.filter((it) => own(it.key)).map((it) => it.label);                 // do FUSION publish → cập nhật
+    const replacing = overwrite ? exists.filter((it) => !own(it.key)).map((it) => it.label) : []; // nội dung người khác viết → thay
     const yes = await confirm({
       title: `Publish to ${st.storeName}`,
       message: `${labels.length} item(s) will be written to this Shopify store: ${labels.join(", ")}.` +
-        (replacing.length ? ` EXISTING content will be REPLACED for: ${replacing.join(", ")}.` : " Items the store already has are left untouched."),
+        (updating.length ? ` Updated with the current store details: ${updating.join(", ")}.` : "") +
+        (replacing.length ? ` EXISTING content not written by FUSION will be REPLACED for: ${replacing.join(", ")}.` : "") +
+        (!updating.length && !replacing.length ? " Items the store already has are left untouched." : ""),
       confirmText: "Publish", danger: replacing.length > 0,
     });
     if (!yes) return;
     setBusy("publish"); setResults(null);
-    const j = await post("/api/store-kit/store", "POST", { storeId, action: "apply", keys: sel, overwrite, profile: p });
+    const j = await post("/api/store-kit/store", "POST", { storeId, action: "apply", keys, overwrite, profile: p });
     setBusy("");
     if (!j.results) { flash("✗ " + (j.error ?? "Error")); return; }
     const rs = j.results as Result[];
     setResults(rs); setDirty(false); setOverwrite(false);
-    const next: State = { ...st, live: (j.live as Live | null) ?? st.live, applied: j.applied ?? st.applied, hasProfile: true, checklist: (j.checklist as Check[] | undefined) ?? st.checklist };
+    const next: State = { ...st, live: (j.live as Live | null) ?? st.live, applied: j.applied ?? st.applied, hasProfile: true, checklist: (j.checklist as Check[] | undefined) ?? st.checklist, published: (j.published as Record<string, string> | undefined) ?? st.published };
     setSt(next);
     setSel(rs.filter((r) => r.status === "error").map((r) => r.key));
     const w = rs.filter((r) => r.status === "written").length, e = rs.filter((r) => r.status === "error").length;
     flash(e ? `✗ ${e} failed · ${w} published` : `✓ ${w} published`);
+  };
+
+  // v750 · nút hành động ngay trong checklist: đăng ký webhook đơn hàng / nhảy xuống mục Publish.
+  const publishRef = useRef<HTMLDivElement | null>(null);
+  const doAction = async (action: string) => {
+    if (action === "publish") { if (publishRef.current) publishRef.current.scrollIntoView({ behavior: "smooth", block: "start" }); return; }
+    if (action !== "webhooks") return;
+    setBusy("webhooks");
+    const j = await post("/api/shopify/register-webhooks", "POST", { storeId });
+    setBusy("");
+    const r0 = ((j.results ?? []) as { error?: string }[])[0];
+    if (j.ok) { flash("✓ Order webhooks registered"); load(); }
+    else flash("✗ " + (r0?.error ?? j.error ?? "Error"));
   };
 
   // Tick/bỏ tick 1 bước LÀM TAY → lưu ngay (bước tự kiểm tra thì không tick được).
@@ -167,7 +191,7 @@ export function StoreKitModal({ storeId, close, flash }: { storeId: string; clos
             {!st.migrated && <div style={note("warn")}>Database is not ready: run <b>MIGRATION_v748_store_kit.sql</b> in Supabase, then reopen this window.</div>}
             {!st.connected && <div style={note("warn")}>This store has no Shopify app yet. In the store settings: <b>Save app</b> → <b>Check connection</b>, then come back.</div>}
 
-            <Checklist list={st.checklist} canWrite={st.canWrite && st.migrated} onTick={tickCheck} />
+            <Checklist list={st.checklist} canWrite={st.canWrite && st.migrated} onTick={tickCheck} onAction={doAction} busy={busy} />
 
             {/* 1 · Store details */}
             <div className="card" style={{ padding: "14px 16px", marginBottom: 14 }}>
@@ -203,7 +227,7 @@ export function StoreKitModal({ storeId, close, flash }: { storeId: string; clos
             </div>
 
             {/* 2 · Publish */}
-            <div className="card" style={{ padding: "14px 16px", marginBottom: 14 }}>
+            <div ref={publishRef} className="card" style={{ padding: "14px 16px", marginBottom: 14 }}>
               <div style={h3}>2 · Publish to Shopify</div>
               <p style={sub}>Policies go to Settings → Policies, pages to Online Store → Pages, and two footer menus are created with fixed handles (<b>fusion-policies</b>, <b>fusion-info</b>) so one master theme works on every store. Theme and logo are not touched.</p>
               {st.live && st.live.missingScopes.length > 0 && (
@@ -221,7 +245,7 @@ export function StoreKitModal({ storeId, close, flash }: { storeId: string; clos
                 <tbody>
                   {st.items.map((it) => {
                     const lv = liveOf(st.live, it.key);
-                    const locked = !!lv?.exists && !overwrite;
+                    const locked = !!lv?.exists && !overwrite && !own(it.key); // mục FUSION tự publish thì luôn chọn lại được
                     const r = resOf(it.key);
                     return (
                       <tr key={it.key}>
@@ -230,6 +254,7 @@ export function StoreKitModal({ storeId, close, flash }: { storeId: string; clos
                         <td style={{ ...td, textTransform: "capitalize" }}>{it.kind}</td>
                         <td style={td}>
                           {!st.live ? <span style={{ color: "var(--muted)" }}>—</span>
+                            : lv?.exists && own(it.key) ? <span style={{ color: "#2E7D46", fontWeight: 600 }}>Published by FUSION</span>
                             : lv?.exists ? <span style={{ color: "#8A5A00", fontWeight: 600 }}>{it.kind === "policy" ? `Has content (${lv.chars.toLocaleString()} chars)` : "Exists"}</span>
                             : <span style={{ color: "var(--muted)" }}>Empty</span>}
                         </td>
@@ -248,14 +273,20 @@ export function StoreKitModal({ storeId, close, flash }: { storeId: string; clos
               </table>
 
               <label style={{ display: "flex", alignItems: "center", gap: 8, fontSize: 12.5, marginBottom: 10 }}>
-                <input type="checkbox" checked={overwrite} onChange={(e) => { setOverwrite(e.target.checked); if (!e.target.checked) setSel((cur) => cur.filter((k) => !liveOf(st.live, k)?.exists)); }} />
-                <span>Allow replacing content the store already has <span style={{ color: "var(--muted)" }}>(off = only fill empty items)</span></span>
+                <input type="checkbox" checked={overwrite} onChange={(e) => { setOverwrite(e.target.checked); if (!e.target.checked) setSel((cur) => cur.filter((k) => !liveOf(st.live, k)?.exists || own(k))); }} />
+                <span>Allow replacing content FUSION did not write <span style={{ color: "var(--muted)" }}>(off = only empty items and items FUSION published)</span></span>
               </label>
 
               <div style={{ display: "flex", alignItems: "center", gap: 12, flexWrap: "wrap" }}>
-                <button onClick={publish} disabled={!!busy || !sel.length || !st.connected || !st.canWrite || !st.migrated} className="btn btn-primary" style={{ opacity: busy || !sel.length || !st.connected || !st.canWrite || !st.migrated ? 0.6 : 1 }}>
+                <button onClick={() => { publish(); }} disabled={!!busy || !sel.length || !st.connected || !st.canWrite || !st.migrated} className="btn btn-primary" style={{ opacity: busy || !sel.length || !st.connected || !st.canWrite || !st.migrated ? 0.6 : 1 }}>
                   {busy === "publish" ? "Publishing…" : `Publish ${sel.length} selected`}
                 </button>
+                {/* v750 · sửa thông tin store xong → 1 nút cập nhật mọi mục FUSION đã publish */}
+                {ownKeys.length > 0 && (
+                  <button onClick={() => { publish(ownKeys); }} disabled={!!busy || !st.connected || !st.canWrite || !st.migrated} style={ghost} title="Re-publish the items FUSION published before, using the store details above">
+                    Update {ownKeys.length} published
+                  </button>
+                )}
                 <button onClick={load} disabled={!!busy} style={ghost}>Refresh</button>
                 {st.applied && <span style={{ fontSize: 11.5, color: "var(--muted)" }}>Last published {new Date(st.applied.at).toLocaleString()} by {st.applied.by}</span>}
               </div>
@@ -283,27 +314,33 @@ export function StoreKitModal({ storeId, close, flash }: { storeId: string; clos
 }
 
 // LAUNCH CHECKLIST — gom theo nhóm; bước tự kiểm tra hiện trạng thái, bước làm tay có ô tick.
-function Checklist({ list, canWrite, onTick }: { list: Check[]; canWrite: boolean; onTick: (key: string, on: boolean) => void }) {
-  const [open, setOpen] = useState(true);
+// v750 · mặc định CHỈ hiện bước chưa xong (bước xong bấm "Show done" mới hiện); bước FUSION làm được có nút bấm ngay.
+function Checklist({ list, canWrite, onTick, onAction, busy }: {
+  list: Check[]; canWrite: boolean; busy: string;
+  onTick: (key: string, on: boolean) => void; onAction: (action: string) => void;
+}) {
+  const [showDone, setShowDone] = useState(false);
   const done = list.filter((c) => c.done === true).length;
+  const visible = list.filter((c) => showDone || c.done !== true);
   const groups: string[] = [];
-  list.forEach((c) => { if (groups.indexOf(c.group) < 0) groups.push(c.group); });
+  visible.forEach((c) => { if (groups.indexOf(c.group) < 0) groups.push(c.group); });
   const pct = list.length ? Math.round((done / list.length) * 100) : 0;
+  const allDone = done === list.length;
   return (
     <div className="card" style={{ padding: "14px 16px", marginBottom: 14 }}>
       <div style={{ display: "flex", alignItems: "center", gap: 12 }}>
         <div style={{ ...h3, margin: 0 }}>Launch checklist</div>
-        <span style={{ fontSize: 12.5, fontWeight: 700, color: done === list.length ? "#2E7D46" : "var(--blue)" }}>{done} / {list.length} done</span>
+        <span style={{ fontSize: 12.5, fontWeight: 700, color: allDone ? "#2E7D46" : "var(--blue)" }}>{allDone ? "All done — ready to sell" : `${list.length - done} left · ${done} / ${list.length} done`}</span>
         <div style={{ flex: 1, height: 6, borderRadius: 999, background: "var(--line)", overflow: "hidden" }}>
-          <div style={{ width: `${pct}%`, height: "100%", background: done === list.length ? "#2E7D46" : "var(--blue)" }} />
+          <div style={{ width: `${pct}%`, height: "100%", background: allDone ? "#2E7D46" : "var(--blue)" }} />
         </div>
-        <button onClick={() => setOpen(!open)} style={{ ...ghost, padding: "4px 9px", fontSize: 11.5 }}>{open ? "Hide" : "Show"}</button>
+        {done > 0 && <button onClick={() => setShowDone(!showDone)} style={{ ...ghost, padding: "4px 9px", fontSize: 11.5 }}>{showDone ? "Hide done" : `Show done (${done})`}</button>}
       </div>
-      {open && groups.map((g) => (
+      {groups.map((g) => (
         <div key={g} style={{ marginTop: 12 }}>
           <div style={{ fontSize: 11, fontWeight: 700, color: "var(--muted)", textTransform: "uppercase", letterSpacing: 0.3, marginBottom: 4 }}>{g}</div>
-          {list.filter((c) => c.group === g).map((c) => (
-            <div key={c.key} style={{ display: "grid", gridTemplateColumns: "74px 1fr", gap: 10, alignItems: "start", padding: "6px 0", borderTop: "1px solid var(--line)" }}>
+          {visible.filter((c) => c.group === g).map((c) => (
+            <div key={c.key} style={{ display: "grid", gridTemplateColumns: "74px 1fr auto", gap: 10, alignItems: "start", padding: "6px 0", borderTop: "1px solid var(--line)" }}>
               <div style={{ paddingTop: 1 }}>
                 {c.auto ? (
                   <span style={{ fontSize: 11.5, fontWeight: 700, color: c.done === true ? "#2E7D46" : c.done === false ? "var(--muted)" : "#8A5A00" }}>
@@ -322,6 +359,13 @@ function Checklist({ list, canWrite, onTick }: { list: Check[]; canWrite: boolea
                   {c.detail && <span style={{ fontWeight: 500, color: "var(--muted)" }}> · {c.detail}</span>}
                 </div>
                 {c.done !== true && <div style={{ fontSize: 11.5, color: "var(--muted)", lineHeight: 1.45 }}>{c.hint}{c.auto ? "" : " Tick when done."}</div>}
+              </div>
+              <div>
+                {c.action && c.done !== true && canWrite && (
+                  <button onClick={() => onAction(c.action as string)} disabled={!!busy} style={{ ...ghost, padding: "4px 10px", fontSize: 11.5, whiteSpace: "nowrap" }}>
+                    {c.action === "webhooks" ? (busy === "webhooks" ? "Registering…" : "Register now") : "Go to Publish"}
+                  </button>
+                )}
               </div>
             </div>
           ))}

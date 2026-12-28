@@ -1,7 +1,7 @@
 import { getSession } from "@/lib/auth";
 import { levelOf } from "@/lib/rbac";
 import { db, schema } from "@/lib/db";
-import { desc, inArray, sql, and, eq, isNull, or } from "drizzle-orm";
+import { desc, inArray, sql, and, eq, isNull, or, ne } from "drizzle-orm";
 import { storeOwnerScopeIds } from "@/lib/scope";
 import TiktokProductsClient from "./products-client";
 
@@ -14,8 +14,10 @@ export default async function TiktokProductsPage() {
   }
 
   const scopeIds = await storeOwnerScopeIds(session);
+  // v751 · store đã xoá mềm (status='deleted') không được hiện trong ô chọn / bộ lọc store.
+  const notDeleted = ne(schema.stores.status, "deleted" as never);
   // CHỈ store TikTok (bỏ Etsy/khác) + trong phạm vi seller.
-  const storeConds = [eq(schema.stores.marketplace, "tiktok")];
+  const storeConds = [eq(schema.stores.marketplace, "tiktok"), notDeleted];
   if (scopeIds) storeConds.push(inArray(schema.stores.sellerId, scopeIds));
   const stores = await db.select({ id: schema.stores.id, name: schema.stores.name, sellerId: schema.stores.sellerId })
     .from(schema.stores).where(and(...storeConds));
@@ -63,7 +65,7 @@ export default async function TiktokProductsPage() {
     : [];
 
   // v405 · Store SHOPBASE (đích để Push to ShopBase) — cùng scope seller.
-  const sbConds = [eq(schema.stores.marketplace, "shopbase")];
+  const sbConds = [eq(schema.stores.marketplace, "shopbase"), notDeleted];
   if (scopeIds) sbConds.push(or(isNull(schema.stores.sellerId), inArray(schema.stores.sellerId, scopeIds))!);   // sellerId NULL = store chung
   const shopbaseStores = await db.select({ id: schema.stores.id, name: schema.stores.name })
     .from(schema.stores).where(and(...sbConds));

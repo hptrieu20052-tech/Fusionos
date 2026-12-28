@@ -1,7 +1,7 @@
 import { getSession } from "@/lib/auth";
 import { levelOf } from "@/lib/rbac";
 import { db, schema } from "@/lib/db";
-import { and, eq, inArray } from "drizzle-orm";
+import { and, eq, inArray, ne } from "drizzle-orm";
 import { storeOwnerScopeIds } from "@/lib/scope";
 import { readTtCfg } from "@/lib/tiktok-shop";
 import SupportClient from "./support-client";
@@ -16,7 +16,9 @@ export default async function SupportPage() {
   }
 
   const scopeIds = await storeOwnerScopeIds(session);
-  const conds = [eq(schema.stores.marketplace, "tiktok")];
+  // v751 · store đã xoá mềm (status='deleted') không được hiện trong ô chọn / bộ lọc store.
+  const notDeleted = ne(schema.stores.status, "deleted" as never);
+  const conds = [eq(schema.stores.marketplace, "tiktok"), notDeleted];
   if (scopeIds) conds.push(inArray(schema.stores.sellerId, scopeIds));
   const rows = await db.select({ id: schema.stores.id, name: schema.stores.name, sellerId: schema.stores.sellerId, c: schema.stores.apiCredentials })
     .from(schema.stores).where(and(...conds));
