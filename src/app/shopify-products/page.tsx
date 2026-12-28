@@ -1,8 +1,8 @@
 import { getSession } from "@/lib/auth";
 import { levelOf } from "@/lib/rbac";
 import { db, schema } from "@/lib/db";
-import { and, asc, eq, inArray, ne } from "drizzle-orm";
-import { storeOwnerScopeIds } from "@/lib/scope";
+import { and, asc, eq, inArray, ne, or } from "drizzle-orm";
+import { storeOwnerScopeIds, sharedStoreIds } from "@/lib/scope";
 import ShopifyProductsClient from "./products-client";
 
 export const dynamic = "force-dynamic";
@@ -17,7 +17,11 @@ export default async function ShopifyProductsPage() {
   // v749 · bỏ store đã xoá mềm (status='deleted') — trước đây vẫn lọt vào ô chọn store nên 1 tên hiện 2 lần.
   const scopeIds = await storeOwnerScopeIds(session);
   const live = and(eq(schema.stores.marketplace, "shopify"), ne(schema.stores.status, "deleted" as never));
-  const where = scopeIds ? and(live, inArray(schema.stores.sellerId, scopeIds)) : live;
+  // v756 · kèm store được SHARE (store_members): seller list chung store chọn được store đó trong "New product".
+  const shared = await sharedStoreIds(scopeIds);
+  const where = scopeIds
+    ? and(live, or(inArray(schema.stores.sellerId, scopeIds), ...(shared.length ? [inArray(schema.stores.id, shared)] : [])))
+    : live;
   const stores = await db.select({
     id: schema.stores.id, name: schema.stores.name,
     sellerId: schema.stores.sellerId, sellerName: schema.users.fullName,

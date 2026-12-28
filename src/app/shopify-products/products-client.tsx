@@ -55,6 +55,8 @@ type Detail = {
   // v223: video từ Video Library đang gắn vào listing (dán #videoCode). null = chưa gắn.
   videoCode: number | null; videoTitle: string | null; videoThumbUrl: string | null; videoPublicUrl?: string | null;
   videoMediaId?: string | null; // v676 · video đang nằm trong media gallery Shopify (để hiện nút gỡ)
+  // v756 · bản nháp thô do chính người này tạo (chưa lên Shopify, AI chưa viết) → được sửa Title / Tags / Description.
+  canEditText?: boolean;
 };
 
 const card: React.CSSProperties = { background: "#fff", border: "1px solid var(--line)", borderRadius: 16, boxShadow: "0 1px 2px rgba(16,24,40,.04)" };
@@ -254,6 +256,11 @@ export default function ShopifyProductsClient({ stores, sellers, canEdit, isAdmi
   const [page, setPage] = useState(1); const [pageSize, setPageSize] = useState(20);
   const [editId, setEditId] = useState<string | null>(null);
   const [edit, setEdit] = useState<Detail | null>(null);
+  // v756 · New product: tạo bản nháp TỪ ĐẦU ngay tại đây (không qua Etsy / Woo). templateId: "" = chưa chọn,
+  // "none" = không dùng template, còn lại = id template của store đang chọn.
+  const [newP, setNewP] = useState<{ storeId: string; templateId: string; title: string; description: string; tags: string } | null>(null);
+  const [newTpls, setNewTpls] = useState<{ id: string; name: string }[]>([]);
+  const [newTplsLoading, setNewTplsLoading] = useState(false);
   const [vidCode, setVidCode] = useState(""); // ô dán #Video ID trong Edit modal
   const [editLoading, setEditLoading] = useState(false);
   // AI model
@@ -693,6 +700,44 @@ export default function ShopifyProductsClient({ stores, sellers, canEdit, isAdmi
       const j = await postJSON("/api/shopify-products/sync", { storeId: syncStore });
       if (j.ok) { flash(`✓ Synced ${j.store}: ${j.total} products (+${j.created} new · ${j.updated} updated${j.skippedDirty ? ` · ${j.skippedDirty} kept local edits` : ""})`); load(); }
       else flash("✗ " + (j.error ?? "Sync failed") + (/read_products|scope/i.test(j.error ?? "") ? "" : ""), false);
+    } catch (e) { flash("✗ " + String((e as Error)?.message ?? "Network error"), false); }
+    setBusy(false);
+  };
+  // v756 · New product — mở hộp tạo; đổi store thì nạp lại template của store đó.
+  const loadNewTpls = async (storeId: string) => {
+    setNewTpls([]); setNewTplsLoading(true);
+    try {
+      const j = await fetch(`/api/shopify-templates?storeId=${storeId}`).then((r) => r.json());
+      const list = (j.ok && Array.isArray(j.templates) ? j.templates : []).map((t: { id: string; name: string }) => ({ id: String(t.id), name: String(t.name) }));
+      setNewTpls(list);
+      // Store chưa có template nào → mặc định "No template" để khỏi kẹt ở ô chọn.
+      if (!list.length) setNewP((d) => (d && d.storeId === storeId ? { ...d, templateId: "none" } : d));
+    } catch { /* offline — vẫn tạo được với No template */ }
+    setNewTplsLoading(false);
+  };
+  const openNew = () => {
+    if (!stores.length) return flash("✗ No Shopify store available to you", false);
+    const sid = (storeFilter && stores.some((st) => st.id === storeFilter)) ? storeFilter : stores[0].id;
+    setNewP({ storeId: sid, templateId: "", title: "", description: "", tags: "" });
+    loadNewTpls(sid);
+  };
+  const createProduct = async () => {
+    if (!newP) return;
+    const title = newP.title.replace(/\s+/g, " ").trim();
+    if (!title) return flash("✗ Title is required", false);
+    if (!newP.templateId) return flash("✗ Pick a template, or choose No template", false);
+    setBusy(true);
+    try {
+      const j = await postJSON("/api/shopify-products/create", {
+        storeId: newP.storeId, title, templateId: newP.templateId === "none" ? "" : newP.templateId,
+        description: newP.description, tags: newP.tags,
+      });
+      if (j.ok && j.id) {
+        setNewP(null);
+        flash("✓ Draft created — add photos and check prices, then Save and Push");
+        load();
+        openEdit(String(j.id));
+      } else flash("✗ " + (j.error ?? "Create failed"), false);
     } catch (e) { flash("✗ " + String((e as Error)?.message ?? "Network error"), false); }
     setBusy(false);
   };
@@ -1900,6 +1945,9 @@ export default function ShopifyProductsClient({ stores, sellers, canEdit, isAdmi
           <div style={{ fontSize: 19, fontWeight: 800 }}>Manage Products · Shopify</div>
         </div>
         {/* v631 · seller: trang chỉ-của-mình, chỉ sửa ảnh + custom options — Sync là việc của admin */}
+        {/* v756 · tạo listing TỪ ĐẦU (sách, lịch, pijama… không có nguồn Etsy / Woo) — admin và seller.
+            Seller chọn được store của mình và store được share. */}
+        {canEdit && stores.length > 0 && <button disabled={busy} onClick={openNew} title="Create a new draft listing from scratch — add photos and prices, then Push to Shopify" style={{ ...ghost, padding: "9px 14px" }}>+ New product</button>}
         {canEdit && isAdmin && (
           <span style={{ display: "inline-flex", gap: 8, alignItems: "center" }}>
             <select value={storeFilter} onChange={(e) => setStoreFilter(e.target.value)} title="Store shown in the list and used by Sync" style={{ ...ctl, maxWidth: 170 }}>
@@ -2401,6 +2449,47 @@ export default function ShopifyProductsClient({ stores, sellers, canEdit, isAdmi
         );
       })()}
 
+      {/* v756 · NEW PRODUCT */}
+      {newP && (
+        <div style={{ position: "fixed", inset: 0, background: "rgba(10,14,20,.45)", zIndex: 2950, display: "flex", alignItems: "center", justifyContent: "center", padding: 20 }} onClick={() => !busy && setNewP(null)}>
+          <div style={{ ...card, width: 560, maxWidth: "96vw", maxHeight: "90vh", overflowY: "auto", padding: 22 }} onClick={(e) => e.stopPropagation()}>
+            <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", marginBottom: 14 }}>
+              <b style={{ fontSize: 16 }}>New product</b>
+              <button onClick={() => !busy && setNewP(null)} style={{ background: "none", border: "none", fontSize: 18, cursor: "pointer", color: "var(--muted)" }}>✕</button>
+            </div>
+            <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 10, marginBottom: 12 }} className="m-stack-sm">
+              <div>
+                <label style={lab}>Store</label>
+                <select value={newP.storeId} disabled={busy} onChange={(e) => { const sid = e.target.value; setNewP({ ...newP, storeId: sid, templateId: "" }); loadNewTpls(sid); }} style={{ ...ctl, width: "100%" }}>
+                  {stores.map((st) => <option key={st.id} value={st.id}>{st.name}</option>)}
+                </select>
+              </div>
+              <div>
+                <label style={lab}>Template</label>
+                <select value={newP.templateId} disabled={busy || newTplsLoading} onChange={(e) => setNewP({ ...newP, templateId: e.target.value })} style={{ ...ctl, width: "100%" }}>
+                  <option value="">{newTplsLoading ? "Loading…" : "Choose a template…"}</option>
+                  {newTpls.map((t) => <option key={t.id} value={t.id}>{t.name}</option>)}
+                  <option value="none">No template (one variant, set the price yourself)</option>
+                </select>
+              </div>
+            </div>
+            <label style={lab}>Title <span style={{ fontWeight: 700, color: newP.title.length > 255 ? "var(--red)" : "var(--muted)" }}>({newP.title.length}/255)</span></label>
+            <input value={newP.title} autoFocus maxLength={255} disabled={busy} onChange={(e) => setNewP({ ...newP, title: e.target.value })} placeholder="Product title customers will see" style={{ ...ctl, width: "100%", marginBottom: 12 }} />
+            <label style={lab}>Description (optional)</label>
+            <textarea value={newP.description} disabled={busy} onChange={(e) => setNewP({ ...newP, description: e.target.value })} rows={5} placeholder="Plain text or HTML. Leave empty if the description will be written later." style={{ ...ctl, width: "100%", resize: "vertical", marginBottom: 12 }} />
+            <label style={lab}>Tags (optional, comma-separated)</label>
+            <input value={newP.tags} disabled={busy} onChange={(e) => setNewP({ ...newP, tags: e.target.value })} placeholder="christmas, family, pajamas" style={{ ...ctl, width: "100%", marginBottom: 12 }} />
+            <div style={{ fontSize: 12.5, color: "var(--muted)", lineHeight: 1.55 }}>
+              Options, variants, prices and custom options come from the template. The draft is saved in FUSION only: add photos in the next screen, then Save and Push to create it on Shopify as a draft.
+            </div>
+            <div style={{ display: "flex", justifyContent: "flex-end", gap: 8, marginTop: 16 }}>
+              <button onClick={() => setNewP(null)} disabled={busy} style={ghost}>Cancel</button>
+              <button onClick={createProduct} disabled={busy || !newP.title.trim() || !newP.templateId} style={{ ...pill(SHOP_GREEN, "#fff"), opacity: busy || !newP.title.trim() || !newP.templateId ? .55 : 1 }}>{busy ? "Creating…" : "Create draft"}</button>
+            </div>
+          </div>
+        </div>
+      )}
+
       {/* EDIT MODAL */}
       {editId && (
         <div style={{ position: "fixed", inset: 0, background: "rgba(10,14,20,.45)", zIndex: 3000, display: "flex", alignItems: "center", justifyContent: "center", padding: 20 }} onClick={() => !busy && setEditId(null)}>
@@ -2565,14 +2654,18 @@ export default function ShopifyProductsClient({ stores, sellers, canEdit, isAdmi
                   </div>
                   {/* RIGHT: fields + variants — v631 · seller chỉ thấy CUSTOM OPTIONS (title/mô tả/giá là việc admin) */}
                   <div>
-                    {!isAdmin && <div style={{ fontSize: 12.5, fontWeight: 600, color: "var(--muted)", marginBottom: 12, lineHeight: 1.5 }}>{edit.title}</div>}
-                    {isAdmin && (<>
+                    {/* v756 · bản nháp thô do chính người này tạo (canEditText) → hiện Title / Tags / Description cho cả seller;
+                        Vendor / Type vẫn chỉ admin. */}
+                    {!isAdmin && !edit.canEditText && <div style={{ fontSize: 12.5, fontWeight: 600, color: "var(--muted)", marginBottom: 12, lineHeight: 1.5 }}>{edit.title}</div>}
+                    {(isAdmin || !!edit.canEditText) && (<>
                     <label style={lab}>Title</label>
-                    <input value={edit.title} onChange={(e) => setEdit({ ...edit, title: e.target.value })} style={{ ...ctl, width: "100%", marginBottom: 12 }} />
+                    <input value={edit.title} maxLength={255} onChange={(e) => setEdit({ ...edit, title: e.target.value })} style={{ ...ctl, width: "100%", marginBottom: 12 }} />
+                    {isAdmin && (
                     <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 10, marginBottom: 12 }}>
                       <div><label style={lab}>Vendor</label><input value={edit.vendor ?? ""} onChange={(e) => setEdit({ ...edit, vendor: e.target.value })} style={{ ...ctl, width: "100%" }} /></div>
                       <div><label style={lab}>Type</label><input value={edit.productType ?? ""} onChange={(e) => setEdit({ ...edit, productType: e.target.value })} style={{ ...ctl, width: "100%" }} /></div>
                     </div>
+                    )}
                     <label style={lab}>Tags (comma-separated)</label>
                     <input value={edit.tags ?? ""} onChange={(e) => setEdit({ ...edit, tags: e.target.value })} style={{ ...ctl, width: "100%", marginBottom: 12 }} />
                     <label style={lab}>Description (HTML)</label>

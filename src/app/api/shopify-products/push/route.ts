@@ -7,7 +7,7 @@ import { storeOwnerScopeIds, sharedStoreIds } from "@/lib/scope";
 import { shopHost, shopifyGraphQL, type ShopifyCred } from "@/lib/shopify";
 import { pushProductToShopify, fetchOneShopifyProduct, type SyncedVariant, type SyncedImage, type SyncedOption } from "@/lib/shopify-products";
 import { payloadOf } from "@/lib/personalization";
-import { collectionAddProducts, publishToPublications } from "@/lib/shopify-bulk";
+import { collectionAddProducts, publishToPublications, listPublications } from "@/lib/shopify-bulk";
 import type { Template } from "@/lib/shopify-template";
 import { hitsSummary, type PolicyHit } from "@/lib/policy-scan";
 
@@ -168,7 +168,12 @@ async function createOnShopify(cred: ShopifyCred, p: Row, tpl?: Template | null)
   if (!gid) return { error: "productSet returned no product id" };
 
   // Custom options của seller → metafield fusion.options (snippet Liquid đọc để render ô nhập).
-  const fields = payloadOf(p.personalization);
+  // v756 · Bản nháp CHƯA đặt bộ riêng (NULL = "ăn theo template") mà có template gắn sẵn → ghi luôn bộ của
+  // TEMPLATE ngay lần Push đầu. Trước đây phải có admin bấm "Push template fields" thì trang sản phẩm mới có
+  // ô nhập — seller tự list (New product / Etsy / Woo) lên xong là khách đặt được mà không có ô cá nhân hoá.
+  // Bộ riêng của listing (mảng, kể cả mảng rỗng = cố tình không có ô) vẫn thắng như cũ.
+  const ownPers = Array.isArray(p.personalization);
+  const fields = payloadOf(ownPers ? p.personalization : (tpl as unknown as { personalization?: unknown } | null | undefined)?.personalization);
   if (fields.length) {
     await shopifyGraphQL(cred, MF_SET, {
       m: [{ ownerId: gid, namespace: "fusion", key: "options", type: "json", value: JSON.stringify(fields) }],
@@ -180,7 +185,11 @@ async function createOnShopify(cred: ShopifyCred, p: Row, tpl?: Template | null)
 // v172b · Collections + sales channels của template — áp sau khi có GID (giống applyTemplate lúc tạo mới).
 // v173 · Cộng thêm collection RIÊNG của bản nháp (do AI Auto-Collection chọn, lưu ở p.collections) —
 // union với collection của template, khử trùng theo id. Lỗi phụ không chặn kết quả chính.
-async function applyTplExtras(cred: ShopifyCred, tpl: Template | null, gid: string, ownCollections?: unknown): Promise<string> {
+// v757 · Template KHÔNG chọn kênh bán nào (hoặc bản nháp không có template) → mặc định đăng lên "Online Store"
+// (onlineStore = hàm tra publication đó của store, có cache theo request). Trước đây sản phẩm tạo xong không
+// nằm trên kênh nào: bật Active rồi khách vẫn không thấy, phải Include sales channels tay. Sản phẩm DRAFT
+// đăng kênh vẫn chưa hiện với khách — chỉ hiện khi Active.
+async function applyTplExtras(cred: ShopifyCred, tpl: Template | null, gid: string, ownCollections?: unknown, onlineStore?: () => Promise<string | null>): Promise<string> {
   const warn: string[] = [];
   const own = (Array.isArray(ownCollections) ? ownCollections as { id?: string }[] : []).map((c) => String(c?.id ?? "")).filter(Boolean);
   const cids = Array.from(new Set([...(tpl?.collectionIds ?? []), ...own]));
@@ -189,6 +198,12 @@ async function applyTplExtras(cred: ShopifyCred, tpl: Template | null, gid: stri
   }
   if (tpl && (tpl.publicationIds ?? []).length) {
     try { await publishToPublications(cred, gid, tpl.publicationIds); } catch (e) { warn.push("channels: " + String((e as Error)?.message ?? e).slice(0, 80)); }
+  } else if (onlineStore) {
+    try {
+      const os = await onlineStore();
+      if (os) await publishToPublications(cred, gid, [os]);
+      else warn.push("channels: Online Store channel not found — use Include sales channels");
+    } catch (e) { warn.push("channels: " + String((e as Error)?.message ?? e).slice(0, 80)); }
   }
   return warn.join("; ");
 }
@@ -264,6 +279,17 @@ export async function POST(req: NextRequest) {
     if (!m) { m = await loadProfiles(cred); profCache.set(host, m); }
     return m;
   };
+  // v757 · publication "Online Store" của từng store — tra 1 lần / store trong request (lazy), null = không có.
+  const osCache: Record<string, string | null> = {};
+  const onlineStoreFor = (cred: ShopifyCred) => async (): Promise<string | null> => {
+    const host = shopHost(cred);
+    if (!(host in osCache)) {
+      const list = await listPublications(cred);
+      const os = list.filter((x) => x.name.trim().toLowerCase() === "online store")[0];
+      osCache[host] = os ? os.id : null;
+    }
+    return osCache[host];
+  };
   for (const r of rows) {
     const cred = (r.cred ?? {}) as ShopifyCred;
     if (r.mk !== "shopify" || !shopHost(cred) || !(cred.adminToken || (cred.clientId && cred.clientSecret))) {
@@ -287,7 +313,7 @@ export async function POST(req: NextRequest) {
         const tpl = r.p.templateId ? tplById.get(r.p.templateId) ?? null : null;
         const made = await createOnShopify(cred, r.p, tpl);
         if (!made.gid) { results.push({ id: r.p.id, title: r.p.title, ok: false, error: made.error ?? "create failed" }); continue; }
-        const warn0 = await applyTplExtras(cred, tpl, made.gid, r.p.collections);
+        const warn0 = await applyTplExtras(cred, tpl, made.gid, r.p.collections, onlineStoreFor(cred));
         await adoptCreated(cred, r.p, made.gid);
         // v190 · profile trùng tên Product type → gán variants vào (adoptCreated đã nạp variant GID vào DB, helper tự refetch)
         const wProf = await assignDeliveryProfile(cred, await profilesFor(cred), r.p.productType, made.gid);
@@ -342,7 +368,7 @@ export async function POST(req: NextRequest) {
         const tpl = r.p.templateId ? tplById.get(r.p.templateId) ?? null : null;
         const made = await createOnShopify(cred, r.p, tpl);
         if (!made.gid) { results.push({ id: r.p.id, title: r.p.title, ok: false, error: "old product was deleted on Shopify; re-create failed: " + (made.error ?? "") }); continue; }
-        const warn0 = await applyTplExtras(cred, tpl, made.gid, r.p.collections);
+        const warn0 = await applyTplExtras(cred, tpl, made.gid, r.p.collections, onlineStoreFor(cred));
         await adoptCreated(cred, { ...r.p, shopifyProductId: made.gid }, made.gid);
         const wProf = await assignDeliveryProfile(cred, await profilesFor(cred), r.p.productType, made.gid);
         const warn = [warn0, wProf].filter(Boolean).join("; ");

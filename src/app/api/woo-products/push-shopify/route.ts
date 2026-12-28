@@ -3,7 +3,7 @@ import { db, schema } from "@/lib/db";
 import { eq } from "drizzle-orm";
 import { getSession } from "@/lib/auth";
 import { levelOf } from "@/lib/rbac";
-import { storeOwnerScopeIds, sharedStoreIds } from "@/lib/scope";
+import { storeOwnerScopeIds, sharedStoreIds, storeInScope } from "@/lib/scope";
 import { wooApi, wooConfigured, type WooCred } from "@/lib/woocommerce";
 import { payloadOf } from "@/lib/personalization";
 import { titleKey } from "@/lib/title-key";
@@ -91,7 +91,9 @@ export async function POST(req: NextRequest) {
   if (!store || store.marketplace !== "shopify" || (store.status as string) === "deleted") {
     return NextResponse.json({ ok: false, error: "target store is not Shopify" }, { status: 400 });
   }
-  if (scopeIds && (!store.sellerId || !scopeIds.includes(store.sellerId))) {
+  // v755 · store đích: của mình HOẶC được share (store_members) — nhiều seller cùng list 1 store.
+  // Bản nháp mang created_by = người bấm Copy ⇒ ai list người đó thấy/sửa, đơn về người đó.
+  if (!storeInScope(scopeIds, await sharedStoreIds(scopeIds), store.sellerId, store.id)) {
     return NextResponse.json({ ok: false, error: "forbidden: target store not in your scope" }, { status: 403 });
   }
 

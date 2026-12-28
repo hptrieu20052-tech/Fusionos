@@ -1,6 +1,7 @@
 "use client";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useConfirm, usePrompt } from "@/components/confirm-provider";
+import { CloneCatalog } from "./store-clone";
 
 // v748 · STORE TEMPLATE — mở từ phần setting của 1 store Shopify (trang Stores).
 // Trên cùng là LAUNCH CHECKLIST (mọi việc cần xong để store mới bán được), rồi 3 khối:
@@ -304,6 +305,9 @@ export function StoreKitModal({ storeId, close, flash }: { storeId: string; clos
                   srcDoc={`<!doctype html><html><head><meta charset="utf-8"><style>body{font:14px/1.6 -apple-system,Segoe UI,Roboto,Arial,sans-serif;color:#222;padding:14px 18px;margin:0}h2{font-size:16px;margin:18px 0 6px}table{border-collapse:collapse}td,th{border:1px solid #ddd;padding:6px 10px;text-align:left}a{color:#1f5bc4}</style></head><body><h1 style="font-size:20px;margin:0 0 10px">${preview.title.replace(/&/g, "&amp;").replace(/</g, "&lt;")}</h1>${preview.html}</body></html>`} />
               </div>
             )}
+
+            {/* v757 · chép template + sản phẩm + collection từ store khác (chỉ admin — canEditTemplates = admin) */}
+            {st.canEditTemplates && <CloneCatalog storeId={storeId} storeName={st.storeName} connected={st.connected} flash={flash} />}
 
             {st.canEditTemplates && <TemplateEditor flash={flash} confirm={confirm} prompt={prompt} onChanged={refreshKits} disabled={!st.migrated} />}
           </>

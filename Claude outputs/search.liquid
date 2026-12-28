@@ -12,6 +12,328 @@
 {% unless style == 'none' %}
   {%- comment -%} FUSION: visible search bar on desktop. The icon stays on mobile and in the menu drawer. {%- endcomment -%}
   {%- unless class contains 'search-action--hidden-on-menu' -%}
+    {%- comment -%} The scripts come before the form so the form stays right next to the search icon it replaces. {%- endcomment -%}
+    {%- comment -%}
+      FUSION: products whose options do not all combine (a toddler tee has sizes 2T-5/6T, an adult tee S-5XL).
+      Picking a first-option value that has no variant with the sizes on screen leaves Horizon's picker
+      stale, so this picks the closest real variant of that value. The class it sets on <html> lets the
+      CSS hide the values that do not exist for the current pick; without JavaScript nothing is hidden.
+    {%- endcomment -%}
+    <script>
+      (function () {
+        if (window.fusionVariantFix) return;
+        window.fusionVariantFix = true;
+        document.documentElement.classList.add('fusion-variant-fix');
+        var cache = {};
+        function load(url) {
+          if (!cache[url]) cache[url] = fetch(url + '.js').then(function (r) { return r.json(); });
+          return cache[url];
+        }
+        function pos(input) { return parseInt(String(input.dataset.inputId || '').split('-')[0], 10); }
+        function radios(picker) { return Array.prototype.slice.call(picker.querySelectorAll('fieldset input[type="radio"]')); }
+        document.addEventListener('change', function (e) {
+          var input = e.target;
+          if (!input || input.type !== 'radio' || !input.dataset || !input.dataset.optionValueId) return;
+          var picker = input.closest('variant-picker');
+          if (!picker || input.dataset.variantId || input.dataset.connectedProductUrl) return;
+          var url = picker.dataset.productUrl;
+          var p = pos(input);
+          if (!url || !p) return;
+          load(url).then(function (product) {
+            if (!input.checked) return;
+            var current = {};
+            radios(picker).forEach(function (i) { if (i.checked) current[pos(i)] = i.value; });
+            var best = null;
+            var bestScore = -1;
+            (product.variants || []).forEach(function (v) {
+              if (v['option' + p] !== input.value || v.available === false) return;
+              var score = 0;
+              for (var q = 1; q <= 3; q++) {
+                if (q !== p && v['option' + q] != null && v['option' + q] === current[q]) score++;
+              }
+              if (score > bestScore) { best = v; bestScore = score; }
+            });
+            if (!best) return;
+            var todo = [];
+            for (var q = 1; q <= 3; q++) {
+              if (q === p || best['option' + q] == null || best['option' + q] === current[q]) continue;
+              var target = radios(picker).filter(function (i) { return pos(i) === q && i.value === best['option' + q]; })[0];
+              if (target) todo.push(target);
+            }
+            if (!todo.length) return;
+            todo.slice(0, -1).forEach(function (i) { i.checked = true; });
+            todo[todo.length - 1].click();
+          }).catch(function () {});
+        });
+      })();
+    </script>
+    {%- comment -%}
+      FUSION: custom fields of a product (Color, name, photo upload...). FUSION writes them to the product
+      metafield fusion.options when it pushes the product; this shows them above the Add to cart button
+      as line item properties, refuses Add to cart while a required one is empty, and hides the express
+      checkout buttons, which would skip the fields.
+    {%- endcomment -%}
+    {%- if request.page_type == 'product' -%}
+      {%- assign fusion_fields = product.metafields.fusion.options.value -%}
+      {%- if fusion_fields != blank -%}
+        <script type="application/json" data-fusion-options-json>{{ fusion_fields | json }}</script>
+      {%- endif -%}
+    {%- endif -%}
+    <script>
+      (function () {
+        if (window.fusionOptions) return;
+        window.fusionOptions = true;
+        var COLORS = {
+          'ivory': '#ede6d6', 'natural': '#ede6d6', 'sand': '#d9c7a8', 'cream': '#f1e9d6', 'tan': '#c8ad8a',
+          'pepper': '#4a4a48', 'charcoal': '#4a4a48', 'dark heather': '#5c6278', 'graphite': '#4a4a4c',
+          'moss': '#7d8f69', 'military green': '#7d8f69', 'olive': '#5f6b4a', 'blue spruce': '#2f5d50',
+          'forest': '#2f5d50', 'forest green': '#2f4f47', 'green': '#2e7d4f', 'sage': '#a8b5a0',
+          'chambray': '#bdd6e6', 'light blue': '#bdd6e6', 'blue jean': '#7a94ad', 'indigo': '#7a94ad',
+          'royal': '#1f4fa3', 'royal blue': '#1f4fa3', 'blue': '#2f6fb5', 'navy': '#0f142a',
+          'blossom': '#f4c2c9', 'light pink': '#f4c2c9', 'pink': '#f29bb4', 'orchid': '#b784c7',
+          'purple': '#6b4a9c', 'violet': '#6b4a9c', 'brick': '#8e3b34', 'maroon': '#8e3b34',
+          'red': '#cc0000', 'yam': '#c36f4e', 'orange': '#e2702a', 'mustard': '#d3a021', 'yellow': '#f2cf3b',
+          'brown': '#6b4a35', 'black': '#000000', 'white': '#ffffff', 'ash': '#b2beb5',
+          'sport grey': '#97999b', 'sport gray': '#97999b', 'grey': '#9ea2a2', 'gray': '#9ea2a2'
+        };
+        function colorOf(name) {
+          var s = String(name).toLowerCase();
+          var first = s.split('/')[0].replace(/^\s+|\s+$/g, '');
+          if (COLORS[first]) return COLORS[first];
+          var best = '';
+          for (var key in COLORS) {
+            if (key.length > best.length && new RegExp('(^|[^a-z])' + key + '([^a-z]|$)').test(s)) best = key;
+          }
+          return best ? COLORS[best] : '';
+        }
+        function el(tag, cls, text) {
+          var n = document.createElement(tag);
+          if (cls) n.className = cls;
+          if (text != null) n.textContent = text;
+          return n;
+        }
+        var state = { fields: null, root: null, form: null, seq: 0 };
+
+        function control(tag, name, required) {
+          var c = document.createElement(tag);
+          c.name = 'properties[' + name + ']';
+          if (required) c.required = true;
+          c.setAttribute('data-fusion-control', '');
+          return c;
+        }
+
+        function noteBox(wrap, label) {
+          var box = el('div', 'fusion-field__note');
+          box.hidden = true;
+          var input = control('input', label + ' note', true);
+          input.type = 'text';
+          input.maxLength = 100;
+          input.placeholder = 'Tell us the ' + label.toLowerCase() + ' you want';
+          input.setAttribute('aria-label', label + ' note');
+          input.disabled = true;
+          box.appendChild(input);
+          wrap.appendChild(box);
+          return function (value) {
+            var on = /note/i.test(String(value || ''));
+            box.hidden = !on;
+            input.disabled = !on;
+          };
+        }
+
+        function build(fields) {
+          var root = el('div', 'fusion-options');
+          root.setAttribute('data-fusion-options', '');
+          fields.forEach(function (f) {
+            var label = String(f.label || '').replace(/^\s+|\s+$/g, '');
+            if (!label) return;
+            var id = 'fusion-field-' + (++state.seq);
+            var options = Array.isArray(f.options) ? f.options : [];
+            var wrap;
+            if (f.type === 'dropdown' && options.length) {
+              var hex = options.map(colorOf);
+              var known = hex.filter(function (h) { return h; }).length;
+              if (/colou?r/i.test(label) && known * 10 >= options.length * 6) {
+                wrap = el('fieldset', 'fusion-field fusion-field--swatch');
+                var legend = el('legend', 'fusion-field__label', label);
+                if (f.required) legend.appendChild(el('span', 'fusion-field__req', ' *'));
+                var chosen = el('span', 'fusion-field__value');
+                legend.appendChild(chosen);
+                wrap.appendChild(legend);
+                var list = el('div', 'fusion-swatches');
+                var showNote;
+                options.forEach(function (o, n) {
+                  var item = el('label', 'fusion-swatch' + (hex[n] ? '' : ' fusion-swatch--text'));
+                  item.title = o;
+                  var radio = control('input', label, !!f.required);
+                  radio.type = 'radio';
+                  radio.value = o;
+                  radio.setAttribute('aria-label', o);
+                  radio.addEventListener('change', function () {
+                    chosen.textContent = ': ' + o;
+                    if (showNote) showNote(o);
+                    clearError(wrap);
+                  });
+                  var dot = el('span', 'fusion-swatch__dot', hex[n] ? null : o);
+                  if (hex[n]) dot.style.backgroundColor = hex[n];
+                  item.appendChild(radio);
+                  item.appendChild(dot);
+                  list.appendChild(item);
+                });
+                wrap.appendChild(list);
+                showNote = noteBox(wrap, label);
+              } else {
+                wrap = el('div', 'fusion-field');
+                var l1 = el('label', 'fusion-field__label', label);
+                l1.htmlFor = id;
+                if (f.required) l1.appendChild(el('span', 'fusion-field__req', ' *'));
+                wrap.appendChild(l1);
+                var select = control('select', label, !!f.required);
+                select.id = id;
+                select.className = 'fusion-field__input';
+                var first = el('option', null, 'Choose an option');
+                first.value = '';
+                select.appendChild(first);
+                options.forEach(function (o) {
+                  var op = el('option', null, o);
+                  op.value = o;
+                  select.appendChild(op);
+                });
+                wrap.appendChild(select);
+                var showNote2 = noteBox(wrap, label);
+                select.addEventListener('change', function () { showNote2(select.value); clearError(wrap); });
+              }
+            } else if (f.type === 'upload') {
+              wrap = el('div', 'fusion-field');
+              wrap.appendChild(el('span', 'fusion-field__label', label + (f.required ? ' *' : '')));
+              var names = options.length ? options : [];
+              var count = names.length || Math.min(Math.max(parseInt(f.maxFiles, 10) || 1, 1), 10);
+              for (var k = 0; k < count; k++) {
+                var fname = names.length ? label + ' - ' + names[k] : (count > 1 ? label + ' ' + (k + 1) : label);
+                var row = el('label', 'fusion-field__file');
+                if (names.length) row.appendChild(el('span', null, names[k]));
+                var file = control('input', fname, !!f.required && k === 0);
+                file.type = 'file';
+                file.accept = 'image/*';
+                file.addEventListener('change', function () { clearError(wrap); });
+                row.appendChild(file);
+                wrap.appendChild(row);
+              }
+              if (f.instructions) wrap.appendChild(el('small', 'fusion-field__help', f.instructions));
+            } else {
+              wrap = el('div', 'fusion-field');
+              var l2 = el('label', 'fusion-field__label', label);
+              l2.htmlFor = id;
+              if (f.required) l2.appendChild(el('span', 'fusion-field__req', ' *'));
+              wrap.appendChild(l2);
+              var max = Math.min(Math.max(parseInt(f.maxChars, 10) || 100, 1), 1024);
+              var text = control(max > 80 ? 'textarea' : 'input', label, !!f.required);
+              if (max <= 80) text.type = 'text';
+              else text.rows = 3;
+              text.id = id;
+              text.className = 'fusion-field__input';
+              text.maxLength = max;
+              text.addEventListener('input', function () { clearError(wrap); });
+              wrap.appendChild(text);
+              if (f.instructions) wrap.appendChild(el('small', 'fusion-field__help', f.instructions));
+            }
+            wrap.setAttribute('data-fusion-label', label);
+            var err = el('p', 'fusion-field__error');
+            err.hidden = true;
+            err.setAttribute('role', 'alert');
+            wrap.appendChild(err);
+            root.appendChild(wrap);
+          });
+          return root;
+        }
+
+        function clearError(wrap) {
+          wrap.classList.remove('fusion-field--invalid');
+          var err = wrap.querySelector('.fusion-field__error');
+          if (err) err.hidden = true;
+        }
+
+        // First field that is required and still empty, or null when everything is filled in.
+        function firstInvalid() {
+          if (!state.root) return null;
+          var wraps = state.root.querySelectorAll('[data-fusion-label]');
+          for (var i = 0; i < wraps.length; i++) {
+            var controls = wraps[i].querySelectorAll('[data-fusion-control]');
+            var groups = {};
+            for (var j = 0; j < controls.length; j++) {
+              var c = controls[j];
+              if (c.disabled || !c.required) continue;
+              var filled = c.type === 'radio' ? c.checked : c.type === 'file' ? c.files.length > 0 : String(c.value).replace(/\s+/g, '') !== '';
+              if (c.type === 'radio') groups[c.name] = groups[c.name] || filled;
+              else if (!filled) return wraps[i];
+            }
+            for (var g in groups) if (!groups[g]) return wraps[i];
+          }
+          return null;
+        }
+
+        function validate() {
+          var bad = firstInvalid();
+          if (!bad) return true;
+          var label = bad.getAttribute('data-fusion-label');
+          var err = bad.querySelector('.fusion-field__error');
+          var picks = bad.querySelector('select, input[type="radio"], input[type="file"]');
+          err.textContent = (picks ? 'Please choose ' : 'Please enter ') + label.toLowerCase() + ' before adding to cart.';
+          err.hidden = false;
+          bad.classList.add('fusion-field--invalid');
+          if (bad.scrollIntoView) bad.scrollIntoView({ block: 'center', behavior: 'smooth' });
+          return false;
+        }
+
+        function place() {
+          var details = document.querySelector('.product-information .product-details') || document.querySelector('.product-details');
+          if (!details) return false;
+          var form = details.querySelector('form[data-type="add-to-cart-form"]');
+          var anchor = details.querySelector('.buy-buttons-block');
+          if (!form || !anchor || !anchor.parentNode) return false;
+          if (!form.getAttribute('id')) form.setAttribute('id', 'fusion-product-form');
+          var formId = form.getAttribute('id');
+          if (!state.root) state.root = build(state.fields);
+          if (!state.root.firstChild) return false;
+          var controls = state.root.querySelectorAll('[data-fusion-control]');
+          for (var i = 0; i < controls.length; i++) controls[i].setAttribute('form', formId);
+          if (state.root.nextElementSibling !== anchor) anchor.parentNode.insertBefore(state.root, anchor);
+          state.form = form;
+          document.documentElement.classList.add('fusion-has-options');
+          return true;
+        }
+
+        function block(e) {
+          e.preventDefault();
+          e.stopPropagation();
+          if (e.stopImmediatePropagation) e.stopImmediatePropagation();
+        }
+
+        function init() {
+          var data = document.querySelector('script[data-fusion-options-json]');
+          if (!data) return;
+          try { state.fields = JSON.parse(data.textContent); } catch (err) { state.fields = null; }
+          if (!Array.isArray(state.fields) || !state.fields.length) return;
+          place();
+          var main = document.querySelector('main') || document.body;
+          if (window.MutationObserver) {
+            new MutationObserver(function () {
+              if (!state.root || !document.documentElement.contains(state.root) || !state.form || !document.documentElement.contains(state.form)) place();
+            }).observe(main, { childList: true, subtree: true });
+          }
+          document.addEventListener('click', function (e) {
+            var btn = e.target && e.target.closest ? e.target.closest('button[type="submit"], button[name="add"]') : null;
+            if (!btn || !state.form || btn.form !== state.form) return;
+            if (!validate()) block(e);
+          }, true);
+          document.addEventListener('submit', function (e) {
+            if (state.form && e.target === state.form && !validate()) block(e);
+          }, true);
+        }
+
+        if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', init);
+        else init();
+      })();
+    </script>
     <form class="fusion-search" action="{{ routes.search_url }}" method="get" role="search">
       <input
         class="fusion-search__input"
@@ -47,18 +369,453 @@
 {% endunless %}
 
 {% stylesheet %}
+  /* FUSION: the live store never shows Shopify's sample content (sample shirts, sample pictures).
+     A block appears by itself once it has real products or a real picture.
+     In the theme editor (html.shopify-design-mode) everything stays visible so it can be set up. */
+  html:not(.shopify-design-mode) .shopify-section:has(> [data-testid='product-list']):not(:has(product-card:not([data-placeholder]))) {
+    display: none;
+  }
+
+  html:not(.shopify-design-mode) .shopify-section[id$='__trending_head']:not(:has(~ .shopify-section[id*='__trending_tab_'] product-card:not([data-placeholder]))) {
+    display: none;
+  }
+
+  html:not(.shopify-design-mode) .resource-list__item:has(.resource-image--placeholder) {
+    display: none;
+  }
+
+  html:not(.shopify-design-mode) .shopify-section:has(> [data-testid='collection-list']):not(:has(.collection-card img)) {
+    display: none;
+  }
+
+  html:not(.shopify-design-mode) .image-block:has(> .placeholder-image) {
+    display: none;
+  }
+
+  html:not(.shopify-design-mode) .group-block:has(> .group-block-content > .image-block > .placeholder-image):not(:has(img, .text-block, .button)) {
+    display: none;
+  }
+
+  html:not(.shopify-design-mode) .shopify-section:has(.placeholder-image):not(:has(img, .text-block, video, iframe)) {
+    display: none;
+  }
+
+  html:not(.shopify-design-mode) .shopify-section:has(svg.slide__image):not(:has(img, video)) {
+    display: none;
+  }
+
+  /* FUSION: header menu like Sorawix: larger type and room around it, the current page in the brand colour */
+  @media screen and (min-width: 990px) {
+    .header .header__row--bottom .header__columns {
+      padding-block: 8px 14px;
+    }
+
+    .header .header-menu .menu-list__link {
+      font-size: clamp(16px, 0.45vw + 12px, 19px);
+    }
+  }
+
+  .header .header-menu .menu-list__link--active {
+    color: var(--color-primary-button-background);
+  }
+
+  /* FUSION: product page proportions like Sorawix: picture and details share the row equally */
+  @media screen and (min-width: 750px) {
+    .product-information .product-information__grid.product-information--media-left:not(.product-information--media-none) {
+      grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+    }
+  }
+
+  .product-details .text-block.h1 h1 {
+    font-size: clamp(20px, 1.9vw, 30px);
+    line-height: 1.3;
+  }
+
+  .product-details product-price .price {
+    font-size: 26px;
+    font-weight: 700;
+    line-height: 1.2;
+  }
+
+  /* option buttons as compact pills that wrap, instead of one or two full-width buttons per row */
+  variant-picker .variant-option--buttons {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+  }
+
+  variant-picker .variant-option--buttons legend {
+    width: 100%;
+  }
+
+  variant-picker .variant-option--buttons .variant-option__button-label {
+    flex: 0 0 auto;
+    width: auto;
+    min-width: 52px;
+  }
+
+  /* With the script in this file running (html.fusion-variant-fix): later options show only the values
+     that exist for the first option picked, and first-option values are never crossed out, because
+     picking one switches to a real variant of it. */
+  html.fusion-variant-fix variant-picker .variant-option__button-label:has(input[data-option-available='false']:not([data-fieldset-index='0'])) {
+    display: none;
+  }
+
+  html.fusion-variant-fix variant-picker .variant-option__button-label:has(input[data-fieldset-index='0']) .variant-option__strikethrough {
+    display: none;
+  }
+
+  html.fusion-variant-fix variant-picker .variant-option__button-label:has(input[data-fieldset-index='0'][data-option-available='false']) {
+    color: inherit;
+    opacity: 1;
+  }
+
+  /* FUSION: a small picture of the garment on each value of an option called Style. The pictures are
+     inside this file (120 px, about 1 KB each), so no upload is needed on any store. A later rule wins,
+     so the order below goes from the general garment to the specific one. The picture sits in the text
+     of the button: Horizon already uses ::before and ::after of the button itself. */
+  variant-picker .variant-option--buttons:has(input[data-option-name='Style' i]):has(input:is([value*='shirt' i], [value*='tee' i], [value*='sleeve' i], [value*='crewneck' i], [value*='hoodie' i], [value*='onesie' i], [value*='bodysuit' i])) {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(84px, 1fr));
+  }
+
+  variant-picker .variant-option--buttons:has(input[data-option-name='Style' i]):has(input:is([value*='shirt' i], [value*='tee' i], [value*='sleeve' i], [value*='crewneck' i], [value*='hoodie' i], [value*='onesie' i], [value*='bodysuit' i])) legend {
+    grid-column: 1 / -1;
+  }
+
+  variant-picker .variant-option__button-label:has(input[data-option-name='Style' i]):has(input:is([value*='shirt' i], [value*='tee' i], [value*='sleeve' i], [value*='crewneck' i], [value*='hoodie' i], [value*='onesie' i], [value*='bodysuit' i])) {
+    min-width: 0;
+    padding: 8px 6px;
+    white-space: normal;
+    --fusion-garment: url("data:image/webp;base64,UklGRvQCAABXRUJQVlA4IOgCAAAQFQCdASp4AHgAPm0ykkakIyGhrhW44IANiWkDsAGSSNzljaZKZ95N1i1btMo0f/9GkMpcliPurAh2cLGzrgUq3zaZIa4c90o1YS/6vhhhsphDyQYavMFMvOpXBDEd8rjtagoM5oNufU/O9t4+wVrKGkX2Nhx+YDe/+V4JrOVLkoeIYtG1taMEhrChQQ6sXT8H+u2b3jlsS1nnrGv4monkCd9eHRVH5gLMDQ5YoL8E1GAA/vv2Hulzww7vrEHiPwv6yzU1vtR9qQEvdoHp3An/tsq7U8RG6qO+2liob1dmvXOKi3DN7ILFjqEtnHc9i4gTTJUwAqZyj78n6qjWI8Blad7Cz3p/OybvKTX3rw7/fnr+oVx6bdlHErnCq30Ng+eTXx61vJIaG308TyppEUb4yOI9HkbluQj/XcpjyxcSoF6wZjygMlfLgotIjm3V/s+xFZTpjBEISwFEnloi8U2FYRCyMrY72ymV5by3YjUEn9oDQSYhT0plw5VX4sMXOUYwFcP5TemXKaUKo37v2DQ5Ajev2ebE+yLyCriU3g3AWeAOvybaF8VxCqoQn5ab8mfzWjXxhex/H2XqsPTCGvjacuGemgpl4ad48gg1U51kgUUDNw2G3aRenOuUUXR1UYmsSpn98/WrYsXroiCm8kYSkaX1314IuQ9MFznX/EvzFxyMTIcteATNRmX1Fan2KFCg3t3pEP4afGCzn7PXUgOWcnPmvZNng/apJFjXcGFs2++38Lh4/+QdIjA/LSfqCE40b4sZwqOsn/WQj+tt1r0r49sK+u3KPMMvNY3aIweZmBZL+eAGyj1zfwbV1bn2fICFfv31aUPigxpZ1Gs27s5Q+Rh2Kk4rtO0DwDtRs16UvA7O5YJ6u1j3O5/wBDbbJcV9Erwi00vukkSzl8zMr+a9fF0aNYpUrjF/epQ98ln53HUGg24EUUkBIPsWi/KsVe+pMMQg6XGgeweHFjhWSiW0sslkaFKAAAA=");
+  }
+
+  variant-picker .variant-option__button-label:has(input[data-option-name='Style' i]):has(input[value*='comfort colors' i]) {
+    --fusion-garment: url("data:image/webp;base64,UklGRjgDAABXRUJQVlA4ICwDAADQFgCdASp4AHgAPm02l0ekIyIhJZRqkIANiWkACB+Yx4vpnwfLP9FwACbqMrI1LS3/6m/g+x+jRTVITPSiaT6JUG9DVDsN8DkJCtpUwq46aM2iNrLgECmNBI3gn+vFDhV4SwWoKcmtTP0LxyS/OBil3XbcdljZqWghsWxEqSa80XbF3aETGUOvHFd1IK2+74/xYgeG5AcvBs0DPUUs2dTCeBrwXOCQ6L/pwWWvLswYvp1fT+5QS3aONtSu1flFgAD+/EoZ08uI8zAhvePkTf4v2ORd4LWKvuOJp1oQp7OlL6XtfbKYQWAZijKMYbs/hy3v3tq7PXPhcGXdzlQYSUf92KdJo9cy98MluWbLqJ49Myt9Gx1Nt/95rq0blt1+MmtW6Dbvl4/ypgjF+Fh/K2MjGVHMLXni8BuwXbKLGFSSXZ6jlch2my8lPGxS43eZVdewWuJNEjCw4oHNZZwrKOG6CON6wpIYFrV8mdbudZeU+10p601zoawJbOvh6FPwp04xeaS4a63K8Kq6AT21EtmD6rFSNrrh1BUHlEE7CqdVPC+I1qpiUC3vRgfa5wAV1GuJww/t8kIOnJksxYYVNFfurglDqkXYw4COMn2oFFwI+ADBCUPxQIS9gq2PyXhN7riaHHDiQ6X8nZIPisCV3pFe+3o6aQiNgb9DP2wqQL2ITRzaFA7J/EjJUc25weomOFh3mHCuUdPtgYS76jSTr8b2hdo6Wb0uLkwvR3ftLn3BhXVcOQJDus7T33cYsrliHBDP4UKVhfNegOiHyNvAg45fd8aRBscl+sJR1pplyyQ+en0jlvIpmWo/CWds1g9Bv72xbbe/pQ9dLz5Ui3EpNlceYdOolicoLcP+g6Hl77mWC3XGGSpR6GhFXQjrBeNGBkOKagHcxcFF+Tvok6bMSsK0EIsGMJ4XcBLMkMyj1cwX0T9W1qaUPuKVQKakiND5azH4KICznHqVVPqt49HTRPtIAUFnb71v74sH5R3kHX8JYIf4MMi9plLynPlBJHwGuPUgVKeO5F7f838CuXqGcAXBeDvh4cc+0HuMKGRocSW3uA3u+SvNtyxUAAAAAA==");
+  }
+
+  variant-picker .variant-option__button-label:has(input[data-option-name='Style' i]):has(input[value*='youth' i][value*='shirt' i]) {
+    --fusion-garment: url("data:image/webp;base64,UklGRoYCAABXRUJQVlA4IHoCAAAQEQCdASp4AHgAPm0ylEakJaIhLpaoALANiWkADPJhz1uWaasGmb+SH6gJDSwlqACx4c7AriisJXn+imSpSVPy4Ad3lYGPeLIn+noA6tRXBbCNB/vgcf5RQfsG5TkqIJoSR1aMCMiGZuHq5nWagj7yEo2hf0iUUKAnTjhnoLdotENgxd3OVo96Kq5qKNfG5PPAAP779gieY3vzI+0YWENBiR8c4C04mJpXCPS3tvqOLQH7Lx65kJGiaY4fKjknmyClAaD2uuuPGWBfk+EjtYt8Wf4MoDGFIBQHIj6zbLRaA7yj0R+SG3sLl/g/D57fQTy7H/rmepmpH2l0H7PfPGr2kfZ3NGub8TwnFd4CqbuUSap92RG5qh4Xfe0HfvLI7uPH40P686SQ5TkcLGUuboG+YTYLU71F8MafECJ0RRK2pXsSkFP/2tkSH0Ds8topX6vgHpx5fuBli2QvpROqG7cf8fLlZ6Jih6rSLPocDcudMhN6CwkRe8DX5/d+gW5T0byRXjBhwjLaEmRvkghAmvQzCX7N5dFRdN1kZxiZjw4IVqObrIeefGVTfk1tWRoxcX29JX/MOCc1ZPzHFFp6ua8129mTbP1afoV+lQERuMCstSwJLdFmcgZXpDCKNd1yJHYS6vRXuPwwy5p2uxaCIz0mWzWTID2lrqLK2rwEBMhAggeMfruQ1PuUOzioTHTyD7m+dvgInbtXlt727QpdXbslx+Jaj7VTS8xn9gDES5xMiR9oEw0vJgM/hAtZteFyaTXc+7huYMICzqkBeNcuYXqIBjrxKpBlK2GnukIgRGLrV9aGYAYT2quGQIWBfHoy1+A3BNFuBmAAAAAA");
+  }
+
+  variant-picker .variant-option__button-label:has(input[data-option-name='Style' i]):has(input[value*='toddler' i]) {
+    --fusion-garment: url("data:image/webp;base64,UklGRq4CAABXRUJQVlA4IKICAADQEQCdASp4AHgAPm00lEckIyIhLBdYaIANiWkA1UiqByB+DrvN9vaY/ueO47wD2z8+XSQjXpqohEVDQ/oXnCq8x0yi0qTnfnqVAHsqw/ZLFLM5xYjyqCOaxRC4eAI5gVmo/bb0Js8P8lkUVJk2Gl47m8E51CdoiZvTObykXR6DfyJq00OAc1FuiLIQtyskbQzbrbfFq3mAAP77lAAU4tUTTGp55iTuDDrkUpbLVTT8bdUTrDkeH/NUaVOcrdAl6ZUSPe4CurID1uETY/hBpx2yoGTDUaqWQzEjWGm2EiB5WanQuGV5r2btbL2X9SOXir3RFr0z14raSptfAjIKF4Y1clEkx6BhZu5n7MWTKvLquPvYgbIpSlq20MyX6nuWZV3F3t7XLX6RZZh8SALIZi8CJfsulJPUiImPjaQwGKvmZ+agp8gMvMpw6rZB+HpU3gfYO7hi5xqn4re4TupCpoZdpM5/and0QID6f1/YM/QduwIM0Iajo/8HR9S6kv2DISujbhj9K803XA1wWwIl9UV40x+Er5Y+qmlUIcV/xXa3UZBE4Hp4gu7L/F8Vulzu0xMpzoD0/37TOXFg2IJVb8y/zqBRIdAOIghgiPA0WaCOtprz2rz5Pz9H37jZLEA8g4vP/0YsYiZjT7+L5jxra43FUX9jKA9aaakeumbRCiM5tR9LDwlowqAiMwPcekF26gmViacf3RNL6XbiL4U+h2lqzsVl3k3SYpfyVFFWDABoN9RTwjsbV/tkx+P6DyZUrvJKPL+UMkFll2mNFrq1JcAMok6X8rdw84SZfLnOTCm2WOPHmpzESeQ9eHWRJk65fag1rybRORm6IcpfgCM0IUv8iXy6g/yTUdaAsi+HmJTaNROXFWTvOidpRR7jWxAAAAAAAA==");
+  }
+
+  variant-picker .variant-option__button-label:has(input[data-option-name='Style' i]):has(input:is([value*='long sleeve' i], [value*='longsleeve' i])) {
+    --fusion-garment: url("data:image/webp;base64,UklGRjoEAABXRUJQVlA4IC4EAADwGQCdASp4AHgAPm0ylkakIyIhqxXaeIANiWkIcrAZVR8/xEy0fwHmtpR/jPqN/3r0A/pL0f/Uu6zG/bYX2zzyHqU0bIhaQoyhIA9kAJR+CWVgdw9rSX85p158DhUUM05et142o4fjbUTphNvCBXeSd+m+ZwTHhW5SBAJm02qCnFGb8lF32WVRU9ZE1GA77GE08JPbC+vAEkw8rwjjlzFmKBx0NL6f7wigso1NLAGfYzt7vZ+e7QfdjZB8Sa8u3j0GZVMDFkFtuR5Ic/aqfo9j9T4gQocxLIAA/tSgis3HUMQtyM1x7/OnKUrx5Ve/nYNfPubjLFWLm8kffxRCU07KjXEYGmjYd4+iZbm+uwxBYq0rG7v/jeFWQOraLTLM25R0hpZ/0bSet3u/8OndRnA/3cDYnHmTa1VY/CCqwYO2l4Gnep1N0Sc5bOmBDIM63WmgamPG8TWTkzkJ4BDRaql/Y/Q0bPLkw4aFy9Z4dzvoy1VV4uPPkZCRMvsRQjM4Aay7uxI2g/xqVzBcH9T0tAuqdETc5XCI/O5K+ej03T5HVr/R6s7NnHJENTEoCevrF4vA0NxJcIfIBV/tZjUv8HxsXpNo+DoQ9sok3HuaWEzNqKgKtn1crZkdVOTG9Bn+V9e0X0ILEtz07NnisUUymu0xseWuoL+tx8xDOfnQ+IQbpXz+J79VtXFBlzEf3ICQ/9/Xfr0cTYx+Rt59xuD/P7JCatG9JUBpH/N6MgIizXylPnakrE/Xfa/5oKdx7A9bocR7v7o7gHx04Vw6z4+2YmxyGcnFhXmR+casgaE7hPhCxJJgham6ffT/KIhLv9DmiqP9XW6OP6rUVz+huRZNdeyXhRFGJ5oJ1bNXAdmOKBOxSzLNboARlrlk/zhbDGtqcIDhyI05utsS+A5v+MVWZHfxHQSKTfJafTIDk4fioyZMbvnL27R6lnev7dA8fTgLtglLLe+ZtPa4WPV9epBhK28aso934jbRUV+ILJj2n3Boh8c+U8Dc1coGAPH+yKJ/vaRYJadvjmSbKEPw1yMPjPsOPqoFAUG6kVj/0MwcECrisHpUJ0o0jkHL+OBrdKT9qzho0uA6G+EOuMLSrF3SAc1OK7HTye0q/hNkiLgq7uKzivwD8TKCx6pOMNFWopqegT2GOE6gcPhcNOWeIMJv3GSON15TzRP2U10TxhvOpG2dRHjQkVxPQNI787rTNvegJNITzk8cIrle+NS3H2SdOG3w0vAgsDZmcQnz7rzmKM+9LXQr2rf7aWpQFX67ngOs4cjHeCyNTVHqbH/IpI5ueqNetkLQDHcoNJOhqyzoliMFyzmhFC5uPK1jbVRKgy+2Ek+EnvF4Od4Din8mGOJVUbQZNaQgWBubjqZbdLrMb9C6zCFc5GMK14yBMM8bbyJh34dsHo0BbZSsaA3CAAAAAA==");
+  }
+
+  variant-picker .variant-option__button-label:has(input[data-option-name='Style' i]):has(input:is([value*='sweatshirt' i], [value*='crewneck' i])) {
+    --fusion-garment: url("data:image/webp;base64,UklGRmwEAABXRUJQVlA4IGAEAADwHACdASp4AHgAPm0yl0ckIyIhKZNqIIANiWkAE5msiH28/T5zHeH4EfVrzP/87rD3+A8/rQw84f+T/H+5cWJKkPD6Un+eeRiEpIeP3fcYYDhtl8yRXcujoud7gS3rpts6r5V0I70cNeCqVGpFl0Dbtq16Lf3wWTBpZITH+xuVho52IBGtDywOisFNEbgxyfhrRbMQurEefIelCcuFVnSmyGqzw2o/Mwua/6oUglvcTnavW41LEed8MwTjKfAXDkzpC6qpLzS6WhKZtrf6geUoLcLzOWm4MpKosMsrmdI5jzXQ44sFONDAsYMCb4EUfoAA/vxKC/BAganQTYOmI5rMSnR/5PVvkvIX9z4+raMc1Ni5zln8YF1eVUnY8zJ9h7g/ldehHh0xLrbcUcYVfyMkrCf1CejFJZWykOO3fvaJHoHeRrZIxyeFxDXvqbZ5i8CDVq1ppyPveBkYy9Fnar/DS6tVGsGVwF/unka4YsyFlfzfYo14hE2n5L1+JIqgvWSS/TVcoAnoPMi0X3tcK5qMcpbJVRs9d8zFExelbmCtKVMlG5qoSK4YNnehSV4+8gxXeQUrwOyTmqA1UpymPJcY4PoscahYEBjdEKeG3mrd2ad/nuxSZCZKsHeYZVODHUmb1yqzwM3qKLjXCEYvrUGG5nTnryqqfTqMU5GFJ0W2+5Oz1VkGtZ92QVXC9TAwdsUCYIMgaIyQtjgo+/BJJ+yAx2kbhnmbf6RpZ7g2VeoU6w38Pq0qB1oCt3e+mu5zZEIBWOaetO8flwA0rxYMVRezm2zVHnqrwjFLdxn0/GY7fxGTQWFP3+Np0kEZ7wiOxY/FGg1nFE7f9vsufa8lQct5LzM83jBJe6JlH/Vy/H2Fh59kXn47ae593m4jTnVlFCcnI1lM0ukMZBpgLJLJCTDtHxygmJ+OWlWhwjgTbHsJHY5ura810peh0lbISHWSSkqE1UUR9bp7N7ZKEQf2YOYLtSpehEKC8X8LQP4XrirZyRCIm04j5Dxrb+tZ/pidT5Ft0OxwtcYIPWApQH39Xus7gvTM7x9RUnrxmBf4Tm0ZJHoVKi1T0IPadXbrWdTwZKFZGwNgIETzaSuVtBqcRPUbelXvEURtZowJ4Xq52VG43Vd8WFuhXGcuc/qscECHIATe2z86SF5EUtqPJMlEtjzrFBBje9rN8O0fAXFmGPkP/HuyKKhnVFP3n3Tjb1fq/P2m0ALvtRfsxa+fAR96E2Nf/9UyP56w3uEbYlNBUCr2tDbm+VYOg7rhfCrn8mb+gfeS9zGLFrPxTkmNb4/158ALgosZQEH+qIL7747Nebk/uforFSzX+5A2irfJpwW7XcV/yXBLBAPX0m2dhU61f9by0zLHfQmnraXFpjnFpXOHv7LbQiHX1nJafTKHDreUmNbxtvlD40p8SkS/CLxEHTtx56k//80czPi4/J5hT3mQ/zQtMOFbp1doT41ciaIkiPWJUuikwWPGY26naQAAAAAA");
+  }
+
+  variant-picker .variant-option__button-label:has(input[data-option-name='Style' i]):has(input[value*='youth' i][value*='sweatshirt' i]) {
+    --fusion-garment: url("data:image/webp;base64,UklGRqgDAABXRUJQVlA4IJwDAAAwFgCdASp4AHgAPm0ylEakIyIjLxZoAIANiWkAE6A5Vg+5/WVx8svDp+gN9Felf6hJUcz1HGLl/6Var8Ns+ElSiIZpZSJ4Jtn1IB4hRAR8eYV27D+uYZX00zmlRzuQ1yyf0qJ9qGlB3LsHrHPRTIaHwp4waFF3gLxGKa6HrxRb3N3pVoJi6eS9ySibCqqfiJifedR6mpP1okMJGZsfHcMUTbTm9HD6DI4z8bxI/OEVR4lU9xaGIQDP2AAA/vv2AEzsB1WL4/0bP2A5KW/6W/qk8hX7Z48ACURWqYBulZ+EPCk0RrXDqWYdM9tx8aeAlSH7V9cjjXgMMjHYzEIeTf+p/ogsLE/pIfrP/ngOq6ffiyVd/fVYBb0Ddf7bxrQVq4uUA/lK//WqKDyEMEc6ZFjflxtWN05FGgCsKbmllr+oi6H1ICQ1q/XObyfAmfAK/Qf37WXaBhBnrZ8v+BTJ8yDCWw9lfyG8/hjMlUVX9fmMJbEs4+eC/lFkNuj2VSwLYiFk9lfAADK5JJpoMEod1/X8icw9t81J6RrHKRkUwCJAyZFKwh86O1fJ0Foi4p84Qjs4B9BRTdVH3yOYCF+Jo6X1mADXpicffqzw2b7z5064dmyV1oGlNm+8tNbSQKCklugA1+Pwl0/oG1f5n/TIe5vzCxkHTArXIZiCkVYkx+Vib68lL5ZNxxXxnwRT1e9OxVXhO17K4EnSvggEepovbcw/NNpjDoOfuueQjJOya2+onkYdqeA25Ypr41KddU1v/MY5BfxufEv+QASioEvpwwOAr1K8jtXlt3H9VGbjz6ydDFQJyvbEqUAORiqccDTdY1FemsLBRzfnnvbVLH0w93fO5oQd/vkg+j50yph0xXjuaw6ORHtR8TrfjQp6w04M3t2cDMKWmf3300XkI0Dhj2MZqu0MfOjoJR5cy0UbYrGxFglUUiBGpRdmX/2Iu2j3SVbf4RYSUfa39J3QEfzPiuj8RMKPQ75723dueIfp8yi4C+YZzR8lgrRbmEoKn+ImWAdg28ifu4PsTGve/IZs77fsDtzswfLIpoQ7CUCQNkQXKV8QtBplWOqXE/bMBUUqDNo9+oUHIA8u8AtYzpQuHbVc+0VZ6mQf64ZrBIUK4hXEUrmf0K5Phs1TkYhfHyX3fUemeHeSoXhDi2YBKWvp6TEZozJXqCd5gU/vZ8lU7ahogZJru5chZ41njM0pMZISSjSXOuBWTHgyglQAAAA=");
+  }
+
+  variant-picker .variant-option__button-label:has(input[data-option-name='Style' i]):has(input[value*='hoodie' i]) {
+    --fusion-garment: url("data:image/webp;base64,UklGRk4EAABXRUJQVlA4IEIEAACwHACdASp4AHgAPm0wlUckIqIhLpEp0IANiWkAE6Nsjf3E4LXkfNPuNdYA/lX9V9ELQ69KGwP91fpoGHvZ6vkhEtil1GgH7SzEZRZQ0HXpxaUvITg3xQ0JiLh0aJ83pXb9ON76SKolDC60lIoC066s4hIG9/xQdJJoF8Kulu5dmJiGO4WIejrUvC3Rj25ESCqqzuYOEMl1ZuEJ6XTPGuEf6nNRYLnbXOEwaJziU9wwBcqhOi1faa4KbyMhd7IbeRcFw5FTr2w+V0WBhYOMbKfYzScwBuIJTqD+llBxXdGwKlpQWTBtkPVmfEw/jbcAAP78qBQDvxBW68nne7NHacG4WHjArK6J9CC7HWiIUh7UYbMbiJ5Esrm9btmJlJ98+JFFSR37fkazfHNHJWmJWA5Tfhl2EI/m7LGoplUXQR92vd9XJX5T8a78h3hRpkpH9p2/4LknXwVYTNENxlYgpZNigOB/QcmQsKPYuxz4h2OzqaX+76qR1Okn5GHBWfAOffbLvHEIZ2wcPPrfpmNih3Usy/OqNkoN64Ey5TVK00+AG/Dmty1ymXNZztdGqhmf3KO+wB0iudU/gAD/vyuGDvmM+9aoofN7Ru7jBKNhjhPE36A/zNg+ITBMExep2geQ0oKS92uW7q4Xl1lrjn8+LqEV0uWW/wMg9dpphpRdhV80dU9Arw+Exg3b74yDWhUSpyg35xMI73B9j9z5IZeEvbhWFrukW37Tby9cJFu7wFX+2838njSiQsWbAblLFYlCamwTSeXgCCAiD7J7Amc+50xRq7AuuV1kH/LaQKjhMFonmKxzyr3Nlhqj6p2KmAQn/Y0H2Pz2zlPTCF/+Q/twDPPQ4UAjBUw0GR7aSw43L6lb9GT1CN8LGxuf2V2t6yWKoLK6ZhJ0mV2Hfz85Y+b2wef7l1OUXV8PxeK8sTl0KEMZ6WiXj/c8Vt8Da/cTmp/z9vcPLmFe3KsIOW6ViuFfzP1Awxk/5+yxidRrORhpdWE4uBaeJDjguGIhJ+kE1cbwPvTen9tgRNrvLjtHm8VF6/N5wt4c18RLxW60vgmoPa9+0lES33TTPeitB4aH4p+afENpWZG78xTi20Nv5j4my0Lu5OmoSu0tP7jdX+sZ+DzmZT45LzUMlgqiXd6A3OI/J8dRMonirWTIbiZL+oJMV4JtgStIiHeiViyT9X3wkCl3F2rN4SI2MBKgkFqq2sxaXCV5Lrh4hynpZS9hSBZkqkhj/aGWjeC7qhn6etufaNRWRZR03xAVkbEsA4zpIEsgqq/ZxUXS+b8+ugep2ODR9jmjeR01TdP/mT9OdM7Fktc+Kf9jwjK44YBTjEa7TSpLj/Ru09Gmiz5kTxH+b7mM9Dos9F1QhdbBCU3XzBMjs/AANTzbSf3zKbSSpJr+jJ6+KVILjwCjcIzYR6687mx2BNQj//XBecJR/6xpziFXIXuYAAAA");
+  }
+
+  variant-picker .variant-option__button-label:has(input[data-option-name='Style' i]):has(input:is([value*='onesie' i], [value*='bodysuit' i])) {
+    --fusion-garment: url("data:image/webp;base64,UklGRjYEAABXRUJQVlA4ICoEAAAQGACdASp4AHgAPm0wkkakIyGhLxVY8IANiWkA09+Hf+kry+AeWGZE76zV66gNiOkA9A/6N9D31P7B/64kkGqC8K62raaTN9cn2ms2ySazYVo/YtPHrEa3hxlZtQesZW6E3DZKDER2Iu4YPVdRNW/7ldxebdl2AtzpPzb15JvvLfEM3UUVqyfW30IQ2plVaBNuJZT2hL0Yf8t9+Gl+ivabSOQpow5wFGwhdhAKalJR3rT2ONVhIyYbu6T08oQ4dy1RpFLlTSbNZIAA/vv2ED2r3YDS2Ldfst+ZqDjtqzNT/9GtlaAQ7wTFdotLe+MLs78l6IbJLjd/NtMqB693xv0GwDyWr5koJmaXr4vj96GmPs0PUwTFkvqFdCXy0SFo00l0bTEAamRieHwYrgXO0zd5oaortz8wWZaGcGcm0sXWyYH4Bt+9O4s9/aa+8sdvdZIxfUbegyK+H3YzQwfciTidAjwXRf/CAhbI6ffrVl3Hqv7nXylKCUgvQDAx1Sq2U9gjR/6Zts9MqfuAivyYjfkVttGRhRD/t0qHIEaMQhZ/jZ6laVPGXG/lZ2mP/ojDWGtza2kumN1mM5YvSQEbHx0tcTHN8dESWitVCOu+hdesABxU+p5mI78E8EsG/kG9l0lmynXFLmBA0yXyxcNNEO70Eu9ueetwBd1tfsckhk7+xv2f3net3a7dr5dzAMyy1xg1Tpwf8o5IjfrQeGC6qry4MtM0ggo0Vonk7fBlgzYcnM8MWv6eaiIsz9+J1OEAlhe3dxpobiYRB2m1KMdcP1wCInMyQ8+4jxjAvccXSjFqSkEB2ip6BQC62j/qMy4Bnbhnt9if07bLvt4CnvFMhP/6tNwuLs4WOz3o9q1G4nmbpnBhLtwc0BvMeCJmZ9zAtxUPX5Nfj+KVDydF4aYP9P9Pxq89/f7H+dkQSDTXeGJn6rOwF0hGCLtOoF9yFJoBDDNEcgiqaycVD9x7XW9MSsak4dPqBf1PveQcHGqgIO4e4u5f4euXbxz39joBBcLHgjisbO3UUnETCf0DKbxox/MPbte6TmEVq0dQT2vmHBh1e28PBIFA+STegIyQxqoNdLV+Fhc9CJ7Q+xwrRf5HLcClQOPvlilrlyi8vsm8PC6mW8CrYA1EitD+ZfDu5dRzrpVnR0XD/fXzhOCgAAwPT3ven3eF9NjzjZQ0ruXp/Ddht6FbiARSDAZrmwqn8QY+Kfo0KM9vUlg8L5+hCOxWnr6gRQyyTL7syS20k8Nl/MOooWE0tP1/WRJ1etOzW3vW+ljXMghAW6vlOzGuvR6gW0N1+Cfq0ZUr5pTJnK3GH2ZXysC4sLolSwJFrGxFANssXKKxLdzbOfflSZ4TGp2AIzVsULVedztiRiH/OK+X2xJa7/YA9Qp0Bt4E+Y+h23S10TqhT6sziBl8AAAA");
+  }
+
+  variant-picker .variant-option__button-label:has(input[data-option-name='Style' i]):has(input:is([value*='shirt' i], [value*='tee' i], [value*='sleeve' i], [value*='crewneck' i], [value*='hoodie' i], [value*='onesie' i], [value*='bodysuit' i])) .variant-option__button-label__text {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 4px;
+    font-size: 12px;
+    line-height: 1.25;
+    text-align: center;
+    text-wrap: balance;
+  }
+
+  variant-picker .variant-option__button-label:has(input[data-option-name='Style' i]):has(input:is([value*='shirt' i], [value*='tee' i], [value*='sleeve' i], [value*='crewneck' i], [value*='hoodie' i], [value*='onesie' i], [value*='bodysuit' i])) .variant-option__button-label__text::before {
+    content: '';
+    display: block;
+    width: 56px;
+    height: 56px;
+    background: var(--fusion-garment) center / contain no-repeat;
+  }
+
+  /* the chosen style keeps its white tile (the pictures have a white background) and gets a thicker
+     border in the button colour, instead of Horizon's filled button */
+  variant-picker .variant-option__button-label:has(input[data-option-name='Style' i]):has(input:is([value*='shirt' i], [value*='tee' i], [value*='sleeve' i], [value*='crewneck' i], [value*='hoodie' i], [value*='onesie' i], [value*='bodysuit' i])) .variant-option__button-label__pill {
+    display: none;
+  }
+
+  variant-picker .variant-option__button-label:has(input[data-option-name='Style' i]):has(input:is([value*='shirt' i], [value*='tee' i], [value*='sleeve' i], [value*='crewneck' i], [value*='hoodie' i], [value*='onesie' i], [value*='bodysuit' i])):has(:checked),
+  variant-picker .variant-option__button-label:has(input[data-option-name='Style' i]):has(input:is([value*='shirt' i], [value*='tee' i], [value*='sleeve' i], [value*='crewneck' i], [value*='hoodie' i], [value*='onesie' i], [value*='bodysuit' i])):has(:checked):hover,
+  variant-picker .variant-option__button-label:has(input[data-option-name='Style' i]):has(input:is([value*='shirt' i], [value*='tee' i], [value*='sleeve' i], [value*='crewneck' i], [value*='hoodie' i], [value*='onesie' i], [value*='bodysuit' i])):has(:checked) .variant-option__button-label__text {
+    color: var(--color-foreground);
+  }
+
+  variant-picker .variant-option__button-label:has(input[data-option-name='Style' i]):has(input:is([value*='shirt' i], [value*='tee' i], [value*='sleeve' i], [value*='crewneck' i], [value*='hoodie' i], [value*='onesie' i], [value*='bodysuit' i])):has(:checked)::before {
+    border-width: 2px;
+  }
+
+  /* FUSION: custom fields of a product (see the script in this file) */
+  .fusion-options {
+    display: grid;
+    gap: 16px;
+    width: 100%;
+    margin-block: 4px 8px;
+  }
+
+  .fusion-field {
+    display: grid;
+    gap: 8px;
+    min-width: 0;
+    margin: 0;
+    padding: 0;
+    border: 0;
+  }
+
+  .fusion-field__label {
+    padding: 0;
+    font-size: 14px;
+    font-weight: 600;
+  }
+
+  .fusion-field__req {
+    color: #c8102e;
+  }
+
+  .fusion-field__value {
+    font-weight: 400;
+  }
+
+  .fusion-field .fusion-field__input,
+  .fusion-field .fusion-field__note input {
+    box-sizing: border-box;
+    width: 100%;
+    padding: 10px 12px;
+    border: 1px solid #cfcfcf;
+    border-radius: 8px;
+    background: var(--color-background);
+    color: inherit;
+    font: inherit;
+  }
+
+  .fusion-swatches {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 10px;
+  }
+
+  .fusion-swatch {
+    position: relative;
+    display: inline-flex;
+    cursor: pointer;
+  }
+
+  .fusion-swatch input {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    margin: 0;
+    opacity: 0;
+    cursor: pointer;
+  }
+
+  .fusion-swatch__dot {
+    display: block;
+    width: 34px;
+    height: 34px;
+    border: 1px solid rgb(0 0 0 / 0.2);
+    border-radius: 50%;
+    box-shadow: 0 0 0 2px var(--color-background), 0 0 0 4px transparent;
+  }
+
+  .fusion-swatch--text .fusion-swatch__dot {
+    display: inline-flex;
+    align-items: center;
+    width: auto;
+    padding: 0 12px;
+    border-radius: 17px;
+    background: var(--color-background);
+    font-size: 13px;
+  }
+
+  .fusion-swatch input:checked + .fusion-swatch__dot {
+    box-shadow: 0 0 0 2px var(--color-background), 0 0 0 4px var(--color-primary-button-background);
+  }
+
+  .fusion-swatch input:focus-visible + .fusion-swatch__dot {
+    outline: 2px solid var(--color-primary-button-background);
+    outline-offset: 5px;
+  }
+
+  .fusion-field__file {
+    display: grid;
+    gap: 4px;
+    font-size: 13px;
+  }
+
+  .fusion-field__help {
+    font-size: 12px;
+    opacity: 0.7;
+  }
+
+  .fusion-field__error {
+    margin: 0;
+    color: #c8102e;
+    font-size: 13px;
+  }
+
+  .fusion-field--invalid .fusion-field__input,
+  .fusion-field--invalid .fusion-swatches {
+    border-radius: 8px;
+    outline: 2px solid #c8102e;
+    outline-offset: 4px;
+  }
+
+  html.fusion-has-options .product-details .shopify-payment-button {
+    display: none;
+  }
+
+  /* FUSION: product titles in product cards take exactly two lines, so cards and prices line up */
+  product-card p[role='heading'] {
+    display: -webkit-box;
+    overflow: hidden;
+    min-height: 3.2em;
+    min-height: 2lh;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 2;
+    line-clamp: 2;
+  }
+
+  /* FUSION: the banner slider keeps the shape of a wide banner picture (2.4 : 1, for example 1920 x 800)
+     on every screen, so a phone shows the whole banner instead of its cropped middle */
+  .shopify-section[id$='__slider'] slideshow-slides {
+    min-height: 0;
+    max-height: 640px;
+    aspect-ratio: 2.4;
+  }
+
+  /* FUSION: phones */
+  @media screen and (max-width: 749px) {
+    /* tab buttons of "Trending now" on one row that scrolls sideways, instead of wrapping to a second row */
+    body .fusion-tabnav {
+      flex-wrap: nowrap;
+      justify-content: flex-start;
+      gap: 4px 18px;
+      overflow-x: auto;
+      scrollbar-width: none;
+    }
+
+    body .fusion-tabnav::-webkit-scrollbar {
+      display: none;
+    }
+
+    body .fusion-tabnav button {
+      flex: none;
+      font-size: 13px;
+    }
+
+    body .fusion-tabnav button:first-child {
+      margin-inline-start: auto;
+    }
+
+    body .fusion-tabnav button:last-child {
+      margin-inline-end: auto;
+    }
+
+    /* "What we offer": two by two instead of four stacked rows */
+    .shopify-section[id$='__offer'] .group-block-content.mobile-column:has(> .group-block) {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      align-items: start;
+      gap: 20px 12px;
+    }
+  }
+
+  /* FUSION: a thin line across the whole page above the footer, on every page (as on Sorawix) */
+  .shopify-section-group-footer-group:has(.footer-content) {
+    border-top: 1px solid rgb(0 0 0 / 0.12);
+  }
+
+  /* FUSION: Shopify policy pages (/policies/...) as wide as the other pages, title on the left */
+  body .shopify-policy__container {
+    max-width: 1080px;
+  }
+
+  body .shopify-policy__title {
+    text-align: left;
+  }
+
+  /* FUSION footer, as on Sorawix: a short line under the column titles, a line under the contact
+     lines, and a cart icon on the Shop button */
+  .footer-content .menu__heading {
+    position: relative;
+    margin-block-end: 14px;
+    padding-block-end: 14px;
+  }
+
+  .footer-content .menu__heading::after {
+    content: '';
+    position: absolute;
+    inset-block-end: 0;
+    inset-inline-start: 0;
+    width: 48px;
+    height: 2px;
+    background: currentColor;
+  }
+
+  .footer-content div:has(> .fusion-contact) {
+    width: 100%;
+  }
+
+  .fusion-contact:not(:empty) {
+    padding-block-end: 6px;
+    border-bottom: 2px solid currentColor;
+  }
+
+  .fusion-contact p {
+    margin: 0 0 14px;
+  }
+
+  /* Horizon buttons are a one-column grid, so the icon would drop under the label: use a row here */
+  .footer-content .button {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 8px;
+  }
+
+  .footer-content .button::after {
+    content: '';
+    flex: none;
+    width: 1.15em;
+    height: 1.15em;
+    background: currentColor;
+    -webkit-mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M3 4h2.2l2.3 10.5h9.8l2-7.5H6.6'/%3E%3Ccircle cx='9.5' cy='18.6' r='1.4'/%3E%3Ccircle cx='16.5' cy='18.6' r='1.4'/%3E%3C/svg%3E") center / contain no-repeat;
+    mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M3 4h2.2l2.3 10.5h9.8l2-7.5H6.6'/%3E%3Ccircle cx='9.5' cy='18.6' r='1.4'/%3E%3Ccircle cx='16.5' cy='18.6' r='1.4'/%3E%3C/svg%3E") center / contain no-repeat;
+  }
+
   .fusion-search {
     display: none;
   }
 
   @media screen and (min-width: 990px) {
+    /* the search bar fills the space between the logo and the icons, as on Sorawix:
+       the logo column shrinks to the logo and the right column takes the rest of the row */
+    [data-menu-style='menu'] .header__columns:has(.fusion-search) {
+      --header-left: auto;
+      --header-right: minmax(0, 1fr);
+    }
+
     [data-menu-style='menu'] .fusion-search {
       display: flex;
-      flex: 1 1 420px;
+      flex: 1 1 auto;
       align-items: center;
       box-sizing: border-box;
       min-width: 0;
-      max-width: 640px;
+      max-width: none;
       margin: 0;
       padding: 3px;
       overflow: hidden;
@@ -67,7 +824,7 @@
       background: var(--color-background);
     }
 
-    [data-menu-style='menu'] .fusion-search + .search-action {
+    [data-menu-style='menu'] .fusion-search ~ .search-action {
       display: none;
     }
 

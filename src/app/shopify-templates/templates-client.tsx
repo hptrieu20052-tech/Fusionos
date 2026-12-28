@@ -28,6 +28,14 @@ type Draft = {
   shipCountries: Record<string, [number | null, number | null]>;
 };
 type Tpl = Draft & { updatedAt?: string };
+// v755 · kết quả chép template sang store khác (POST /api/shopify-templates/copy)
+type CopyItem = {
+  id: string; name: string; ok: boolean; error?: string; newName?: string;
+  channels?: { kept: number; total: number; missed: string[]; fallback: boolean };
+  collections?: { kept: number; total: number; missed: string[] };
+  renamed?: number;
+};
+type CopyRes = { copied: number; failed: number; store: string; listsUnavailable?: boolean; results: CopyItem[] };
 type NamedItem = { id: string; label: string };
 
 const card: React.CSSProperties = { background: "#fff", border: "1px solid var(--line)", borderRadius: 16, boxShadow: "0 1px 2px rgba(16,24,40,.04)" };
@@ -84,6 +92,10 @@ export default function ShopifyTemplatesClient({ stores }: { stores: Store[] }) 
   const [pqTexts, setPqTexts] = useState<string[]>([]);   // text thô cho ô options của câu personalization
   // "new from product"
   const [prodPick, setProdPick] = useState<{ storeId: string; list: { id: string; title: string }[] } | null>(null);
+  // v755 · chép template sang store khác: template đang chọn + store đích + kết quả
+  const [copyDlg, setCopyDlg] = useState<{ ids: string[]; names: string[]; fromStore: string } | null>(null);
+  const [copyTo, setCopyTo] = useState("");
+  const [copyRes, setCopyRes] = useState<CopyRes | null>(null);
 
   const flash = (text: string, ok = true) => { setMsg({ text, ok }); setTimeout(() => setMsg(null), 5000); };
   const load = useCallback(async () => { setLoading(true); try { const j = await fetch("/api/shopify-templates").then((r) => r.json()); if (j.ok) setRows(j.templates); } catch { /* noop */ } setLoading(false); }, []);
@@ -261,6 +273,34 @@ export default function ShopifyTemplatesClient({ stores }: { stores: Store[] }) 
     setBusy(false);
   };
 
+  // v755 · Copy to store: mở hộp chọn store đích. Mặc định chọn store KHÁC store đang xem (việc hay làm
+  // nhất là mang template sang store mới); chỉ có 1 store thì là nhân bản trong chính store đó.
+  const openCopy = (list: Tpl[]) => {
+    const withId = list.filter((t) => !!t.id);
+    if (!withId.length) return;
+    const from = withId[0].storeId;
+    const other = stores.find((st) => st.id !== from);
+    setCopyRes(null);
+    setCopyTo((other ?? stores[0])?.id ?? "");
+    setCopyDlg({ ids: withId.map((t) => String(t.id)), names: withId.map((t) => t.name), fromStore: from });
+  };
+  const doCopy = async () => {
+    if (!copyDlg || !copyTo) return;
+    setBusy(true);
+    try {
+      const j = await fetch("/api/shopify-templates/copy", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ ids: copyDlg.ids, storeId: copyTo }) }).then((r) => r.json());
+      if (j.ok) { setCopyRes({ copied: j.copied ?? 0, failed: j.failed ?? 0, store: j.store ?? storeName(copyTo), listsUnavailable: !!j.listsUnavailable, results: Array.isArray(j.results) ? j.results : [] }); load(); }
+      else flash("✗ " + (j.error ?? "Copy failed"), false);
+    } catch { flash("✗ Network error", false); }
+    setBusy(false);
+  };
+  const closeCopy = () => {
+    if (busy) return;
+    // Chép xong thì chuyển sang store đích để thấy ngay template mới.
+    if (copyRes && copyRes.copied > 0 && copyTo) setStoreFilter(copyTo);
+    setCopyDlg(null); setCopyRes(null);
+  };
+
   return (
     <div style={{ maxWidth: 1120, margin: "0 auto", padding: "0 4px" }}>
       <div style={{ ...card, padding: "18px 22px", marginBottom: 14, display: "flex", alignItems: "center", gap: 14, background: "linear-gradient(90deg,#F3FBF6,#fff)" }}>
@@ -275,6 +315,8 @@ export default function ShopifyTemplatesClient({ stores }: { stores: Store[] }) 
         </select>
         <button disabled={busy} onClick={startFromProduct} style={pill(SHOP_GREEN, "#fff")}>+ From Shopify product</button>
         <button disabled={busy} onClick={newBlank} style={ghost}>+ Blank</button>
+        {/* v755 · mang cả bộ template của store đang xem sang store khác (store mới mở) */}
+        <button disabled={busy || loading || filtered.length === 0} onClick={() => openCopy(filtered)} title="Copy every template shown below to another store" style={{ ...ghost, opacity: filtered.length === 0 ? .5 : 1 }}>Copy all to store</button>
       </div>
 
       {msg && <div style={{ marginBottom: 12, fontSize: 13, fontWeight: 600, padding: "10px 14px", borderRadius: 12, background: msg.ok ? "#EAF7F0" : "#FDECEC", color: msg.ok ? "#158A57" : "#C0392B", border: `1px solid ${msg.ok ? "#C7EAD8" : "#F5CFCF"}` }}>{msg.text}</div>}
@@ -294,10 +336,70 @@ export default function ShopifyTemplatesClient({ stores }: { stores: Store[] }) 
                     {storeName(t.storeId)} · {t.options.map((o) => `${o.name} (${o.values.length})`).join(" × ") || "no options"} · {t.variants.length} variants · {normPQ(t.personalization).length} personalization · {t.collectionIds.length} collections · {t.publicationIds.length} channels · {t.status}
                   </div>
                 </div>
+                <button disabled={busy} onClick={() => openCopy([t])} title="Copy this template to another store, or duplicate it in this store" style={ghost}>Copy to store</button>
                 <button onClick={() => del(t)} style={{ ...ghost, color: "var(--red)", borderColor: "#F3C9C9" }}>Delete</button>
               </div>
             ))}
           </div>}
+
+      {/* v755 · COPY TO STORE */}
+      {copyDlg && (
+        <div style={{ position: "fixed", inset: 0, background: "rgba(10,14,20,.45)", zIndex: 2900, display: "flex", alignItems: "center", justifyContent: "center", padding: 20 }} onClick={closeCopy}>
+          <div style={{ ...card, width: 560, maxWidth: "96vw", maxHeight: "86vh", overflowY: "auto", padding: 22 }} onClick={(e) => e.stopPropagation()}>
+            <b style={{ fontSize: 16 }}>{copyDlg.ids.length === 1 ? "Copy template" : `Copy ${copyDlg.ids.length} templates`}</b>
+            <div style={{ fontSize: 12.5, color: "var(--muted)", marginTop: 4 }}>
+              From {storeName(copyDlg.fromStore)} · {copyDlg.names.slice(0, 4).join(", ")}{copyDlg.names.length > 4 ? ` +${copyDlg.names.length - 4} more` : ""}
+            </div>
+
+            {!copyRes ? (<>
+              <div style={{ height: 16 }} />
+              <label style={lab}>Copy to store</label>
+              <select value={copyTo} onChange={(e) => setCopyTo(e.target.value)} disabled={busy} style={{ ...ctl, width: "100%" }}>
+                {stores.map((st) => <option key={st.id} value={st.id}>{st.name}{st.id === copyDlg.fromStore ? " (same store — duplicate)" : ""}</option>)}
+              </select>
+              <div style={{ fontSize: 12.5, color: "var(--muted)", lineHeight: 1.55, marginTop: 12 }}>
+                Copied as is: options, variants, prices, SKUs, product type, category, the three text blocks, custom options and delivery times.
+                {copyTo !== copyDlg.fromStore && <> Sales channels and collections are matched by name in the destination store, and the source store name inside the text is replaced with the destination store name.</>}
+              </div>
+              <div style={{ display: "flex", justifyContent: "flex-end", gap: 8, marginTop: 18 }}>
+                <button onClick={closeCopy} disabled={busy} style={ghost}>Cancel</button>
+                <button onClick={doCopy} disabled={busy || !copyTo} style={{ ...pill(SHOP_GREEN, "#fff"), opacity: busy || !copyTo ? .6 : 1 }}>{busy ? "Copying…" : "Copy"}</button>
+              </div>
+            </>) : (<>
+              <div style={{ marginTop: 14, fontSize: 13.5, fontWeight: 700, color: copyRes.failed ? "#B7791F" : "#158A57" }}>
+                Copied {copyRes.copied} of {copyRes.results.length} to {copyRes.store}
+              </div>
+              <div style={{ display: "grid", gap: 6, marginTop: 10 }}>
+                {copyRes.results.map((r) => (
+                  <div key={r.id} style={{ border: "1px solid var(--line)", borderRadius: 10, padding: "9px 12px", fontSize: 12.5 }}>
+                    <div style={{ fontWeight: 700, fontSize: 13 }}>{r.newName || r.name || r.id}</div>
+                    {!r.ok ? <div style={{ color: "#C0392B", marginTop: 2 }}>Not copied: {r.error ?? "failed"}</div> : (
+                      <div style={{ color: "var(--muted)", marginTop: 2, lineHeight: 1.5 }}>
+                        Sales channels {r.channels?.kept ?? 0}/{r.channels?.total ?? 0}{r.channels?.fallback ? " (set to Online Store)" : ""}
+                        {" · "}Collections {r.collections?.kept ?? 0}/{r.collections?.total ?? 0}
+                        {(r.renamed ?? 0) > 0 ? ` · store name replaced ${r.renamed}×` : ""}
+                        {(r.channels?.missed ?? []).length > 0 && <div>Channels not in this store: {(r.channels?.missed ?? []).join(", ")}</div>}
+                        {(r.collections?.missed ?? []).length > 0 && <div>Collections not in this store: {(r.collections?.missed ?? []).join(", ")}</div>}
+                      </div>
+                    )}
+                  </div>
+                ))}
+              </div>
+              {(copyRes.listsUnavailable || copyRes.results.some((r) => r.ok && (r.channels?.kept ?? 0) === 0)) && (
+                <div style={{ marginTop: 12, fontSize: 12.5, lineHeight: 1.5, padding: "9px 12px", borderRadius: 10, background: "#FEF6E7", color: "#8A5A0B", border: "1px solid #F5E0B5" }}>
+                  {copyRes.listsUnavailable
+                    ? "Sales channels and collections could not be read from the destination store (Shopify API not connected). Open each template and pick them."
+                    : "Some templates have no sales channel. Open them and tick Online Store, otherwise listings pushed with them will not show on the storefront."}
+                </div>
+              )}
+              <div style={{ fontSize: 12.5, color: "var(--muted)", lineHeight: 1.5, marginTop: 12 }}>Check prices and the text blocks before using these templates on {copyRes.store}.</div>
+              <div style={{ display: "flex", justifyContent: "flex-end", marginTop: 16 }}>
+                <button onClick={closeCopy} style={pill(SHOP_GREEN, "#fff")}>Done</button>
+              </div>
+            </>)}
+          </div>
+        </div>
+      )}
 
       {/* PRODUCT PICKER */}
       {prodPick && (

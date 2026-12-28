@@ -4,6 +4,7 @@ import { and, eq, inArray, desc, or, sql } from "drizzle-orm";
 import { getSession } from "@/lib/auth";
 import { levelOf } from "@/lib/rbac";
 import { storeOwnerScopeIds, sharedStoreIds, adminUserIds } from "@/lib/scope";
+import { isOwnRawDraft } from "@/lib/shopify-draft";
 
 export const dynamic = "force-dynamic";
 
@@ -60,7 +61,10 @@ export async function GET(req: NextRequest) {
       const admins = await adminUserIds();
       if (!admins.includes(r.p.createdBy)) return NextResponse.json({ ok: false, error: "forbidden" }, { status: 403 });
     }
-    return NextResponse.json({ ok: true, product: { ...r.p, storeName: r.storeName, videoCode: r.videoCode, videoTitle: r.videoTitle, videoThumbUrl: r.videoThumbUrl, videoPublicUrl: r.videoPublicUrl } });
+    // v756 · canEditText: bản nháp THÔ do chính người này tạo (New product / Copy từ Woo), chưa lên Shopify,
+    // AI chưa viết → Edit hiện ô Title / Tags / Description cho cả người không phải admin (PATCH cùng luật).
+    const canEditText = isOwnRawDraft({ gid: r.p.shopifyProductId, createdBy: r.p.createdBy, etsyPid: r.p.etsyProductId, aiAt: r.p.aiAt }, session.sub);
+    return NextResponse.json({ ok: true, product: { ...r.p, storeName: r.storeName, videoCode: r.videoCode, videoTitle: r.videoTitle, videoThumbUrl: r.videoThumbUrl, videoPublicUrl: r.videoPublicUrl, canEditText } });
   }
 
   const rows = await db.select({
@@ -263,7 +267,7 @@ export async function PATCH(req: NextRequest) {
   const id = String(b?.id ?? "").trim();
   if (!id) return NextResponse.json({ ok: false, error: "id required" }, { status: 400 });
 
-  const [r] = await db.select({ storeSeller: schema.stores.sellerId, sStoreId: schema.stores.id, createdBy: schema.shopifyProducts.createdBy, etsyPid: schema.shopifyProducts.etsyProductId, gid: schema.shopifyProducts.shopifyProductId, variants: schema.shopifyProducts.variants })
+  const [r] = await db.select({ storeSeller: schema.stores.sellerId, sStoreId: schema.stores.id, createdBy: schema.shopifyProducts.createdBy, etsyPid: schema.shopifyProducts.etsyProductId, gid: schema.shopifyProducts.shopifyProductId, variants: schema.shopifyProducts.variants, aiAt: schema.shopifyProducts.aiAt })
     .from(schema.shopifyProducts).leftJoin(schema.stores, eq(schema.stores.id, schema.shopifyProducts.storeId))
     .where(eq(schema.shopifyProducts.id, id)).limit(1);
   if (!r) return NextResponse.json({ ok: false, error: "not found" }, { status: 404 });
@@ -293,6 +297,13 @@ export async function PATCH(req: NextRequest) {
     if ("vendor" in b) patch.vendor = String(b.vendor ?? "");
     if ("productType" in b) patch.productType = String(b.productType ?? "");
     if (typeof b.status === "string" && ["ACTIVE", "DRAFT", "ARCHIVED"].includes(b.status.toUpperCase())) patch.status = b.status.toUpperCase();
+  } else if (isOwnRawDraft({ gid: r.gid, createdBy: r.createdBy, etsyPid: r.etsyPid, aiAt: r.aiAt }, session.sub)) {
+    // v756 · bản nháp THÔ do chính seller tạo (New product / Copy từ Woo), chưa lên Shopify và AI chưa viết:
+    // seller sửa được title / mô tả / tags — gõ sai tự sửa, khỏi nhờ admin. KHÔNG mở status / SEO / vendor /
+    // product type. Đã lên Shopify hoặc AI đã viết thì khoá lại đúng luật v631.
+    if (typeof b.title === "string" && b.title.trim()) patch.title = b.title.replace(/\s+/g, " ").trim().slice(0, 255);
+    if ("bodyHtml" in b) patch.bodyHtml = String(b.bodyHtml ?? "").slice(0, 20000);
+    if ("tags" in b) patch.tags = String(b.tags ?? "").slice(0, 5000);
   }
   // v264 · thêm option/variant tay · v669 · mở cho cả seller (chỉnh giá, thêm variant trên listing của mình)
   if (Array.isArray(b.options)) patch.options = b.options;

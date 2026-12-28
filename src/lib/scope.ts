@@ -76,6 +76,18 @@ export async function sharedStoreIds(ownerIds: string[] | null): Promise<string[
   return Array.from(new Set(rows.map((r) => r.storeId)));
 }
 
+/**
+ * v755 · Store có nằm trong phạm vi LÀM VIỆC của user không: CHỦ store ∈ scope HOẶC store được share
+ * (store_members). scopeIds null = không giới hạn (admin / role scope all).
+ * Dùng cho store ĐÍCH khi đưa listing sang Shopify (Etsy → Push to Shopify, Woo → Copy to Shopify) và
+ * khi chép template: nhiều seller cùng list 1 store — listing của ai người đó thấy/sửa
+ * (shopify_products.created_by), đơn chia theo chủ listing (webhook v597).
+ */
+export function storeInScope(scopeIds: string[] | null, shared: string[], storeSellerId: string | null | undefined, storeId: string): boolean {
+  if (!scopeIds) return true;
+  return (!!storeSellerId && scopeIds.includes(storeSellerId)) || shared.includes(storeId);
+}
+
 // v459 · id các ADMIN (cache 30s) — listing/template do admin tạo (hoặc không rõ người tạo)
 // thì mọi seller trong store đều THẤY (nhưng không sửa); của seller nào thì chỉ seller đó thấy.
 let acache: { at: number; ids: string[] } | null = null;

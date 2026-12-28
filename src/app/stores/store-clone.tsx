@@ -1,0 +1,195 @@
+"use client";
+import { useEffect, useState } from "react";
+
+// v757 · COPY CATALOG FROM ANOTHER STORE — khối trong Store template của store ĐÍCH (chỉ admin).
+// 3 bước theo đúng thứ tự phải làm: (1) template → (2) sản phẩm (thành bản nháp ở store này) → (3) collection
+// (tạo thẳng trên Shopify của store này). Mỗi bước một nút, chạy lại được, kết quả hiện ngay bên dưới.
+
+type Source = { id: string; name: string; products: number; connected: boolean };
+type TplRes = { copied: number; already: number; failed: number; noChannel: number };
+type ProdRes = { created: number; skipped: number; noTemplate: number; failed: number; total: number; errors: { title: string; error: string }[] };
+type CollRow = { handle: string; title: string; kind: string; status: "created" | "exists" | "skipped" | "error" | "pending"; detail: string };
+type CollRes = { created: number; existing: number; skipped: number; failed: number; more: boolean; results: CollRow[] };
+
+const inp: React.CSSProperties = { padding: "8px 11px", border: "1px solid var(--line)", borderRadius: 10, fontSize: 13, background: "#fff" };
+const ghost: React.CSSProperties = { background: "#fff", color: "var(--ink)", border: "1px solid var(--line)", borderRadius: 10, padding: "7px 13px", fontSize: 12.5, fontWeight: 600, cursor: "pointer", whiteSpace: "nowrap" };
+const h3: React.CSSProperties = { fontSize: 13.5, fontWeight: 800, margin: "0 0 4px" };
+const sub: React.CSSProperties = { fontSize: 11.5, color: "var(--muted)", margin: "0 0 10px", lineHeight: 1.5 };
+const th: React.CSSProperties = { textAlign: "left", fontSize: 11, fontWeight: 700, color: "var(--muted)", textTransform: "uppercase", letterSpacing: 0.3, padding: "6px 8px", borderBottom: "1px solid var(--line)" };
+const td: React.CSSProperties = { fontSize: 12.5, padding: "7px 8px", borderBottom: "1px solid var(--line)", verticalAlign: "top" };
+const stepRow: React.CSSProperties = { display: "flex", gap: 12, alignItems: "flex-start", padding: "10px 0", borderTop: "1px solid var(--line)" };
+const warnBox: React.CSSProperties = { fontSize: 12, lineHeight: 1.5, borderRadius: 10, padding: "7px 10px", marginTop: 6, background: "#FFF6E5", color: "#8A5A00" };
+const badBox: React.CSSProperties = { ...warnBox, background: "var(--red-soft)", color: "var(--red)" };
+
+const call = (url: string, method: string, body?: unknown) =>
+  fetch(url, body === undefined ? { method } : { method, headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) })
+    .then((r) => r.json()).catch(() => ({ ok: false, error: "network" }));
+
+export function CloneCatalog({ storeId, storeName, connected, flash }: { storeId: string; storeName: string; connected: boolean; flash: (m: string) => void }) {
+  const [sources, setSources] = useState<Source[] | null>(null);
+  const [err, setErr] = useState("");
+  const [src, setSrc] = useState("");
+  const [keepStatus, setKeepStatus] = useState(true);
+  const [busy, setBusy] = useState<"" | "tpl" | "prod" | "coll">("");
+  const [progress, setProgress] = useState("");
+  const [tplRes, setTplRes] = useState<TplRes | null>(null);
+  const [prodRes, setProdRes] = useState<ProdRes | null>(null);
+  const [collRes, setCollRes] = useState<CollRes | null>(null);
+  const [stepErr, setStepErr] = useState<{ tpl?: string; prod?: string; coll?: string }>({});
+
+  useEffect(() => {
+    let alive = true;
+    call(`/api/store-kit/clone?storeId=${storeId}`, "GET").then((j) => {
+      if (!alive) return;
+      if (!j.ok) { setErr(String(j.error ?? "Could not load the store list")); return; }
+      const list = (Array.isArray(j.sources) ? j.sources : []) as Source[];
+      setSources(list);
+      // Mặc định chọn store có nhiều sản phẩm nhất (thường chính là store đang dùng làm mẫu).
+      const best = list.slice().sort((a, b) => b.products - a.products)[0];
+      if (best) setSrc(best.id);
+    });
+    return () => { alive = false; };
+  }, [storeId]);
+
+  const source = (sources ?? []).filter((s) => s.id === src)[0] ?? null;
+  const pickSource = (id: string) => { setSrc(id); setTplRes(null); setProdRes(null); setCollRes(null); setStepErr({}); };
+
+  // (1) Template: chỉ chép template mà store này CHƯA có (so theo tên) — bấm lại không sinh bản trùng.
+  const copyTemplates = async () => {
+    if (!src) return;
+    setBusy("tpl"); setStepErr((e) => ({ ...e, tpl: undefined }));
+    try {
+      const [a, b] = await Promise.all([call(`/api/shopify-templates?storeId=${src}`, "GET"), call(`/api/shopify-templates?storeId=${storeId}`, "GET")]);
+      if (!a.ok || !b.ok) throw new Error(String(a.error ?? b.error ?? "Could not read templates"));
+      const have: Record<string, boolean> = {};
+      for (const t of (b.templates ?? []) as { name: string }[]) have[String(t.name).trim().toLowerCase()] = true;
+      const all = (a.templates ?? []) as { id: string; name: string }[];
+      const todo = all.filter((t) => !have[String(t.name).trim().toLowerCase()]);
+      let copied = 0, failed = 0, noChannel = 0;
+      if (todo.length) {
+        const j = await call("/api/shopify-templates/copy", "POST", { ids: todo.map((t) => t.id), storeId });
+        if (!j.ok && !Array.isArray(j.results)) throw new Error(String(j.error ?? "Copy failed"));
+        for (const r of (j.results ?? []) as { ok: boolean; channels?: { kept: number } }[]) {
+          if (r.ok) { copied++; if ((r.channels?.kept ?? 0) === 0) noChannel++; } else failed++;
+        }
+      }
+      setTplRes({ copied, already: all.length - todo.length, failed, noChannel });
+    } catch (e) { setStepErr((x) => ({ ...x, tpl: String((e as Error)?.message ?? e) })); }
+    setBusy("");
+  };
+
+  // (2) Sản phẩm: gọi từng lô cho tới hết; lô nào lỗi thì dừng và báo đã xong bao nhiêu.
+  const copyProducts = async () => {
+    if (!src) return;
+    setBusy("prod"); setProgress(""); setStepErr((e) => ({ ...e, prod: undefined }));
+    const sum: ProdRes = { created: 0, skipped: 0, noTemplate: 0, failed: 0, total: 0, errors: [] };
+    try {
+      let offset: number | null = 0;
+      for (let guard = 0; offset !== null && guard < 500; guard++) {
+        const j: Record<string, unknown> = await call("/api/store-kit/clone", "POST", { action: "products", storeId, sourceStoreId: src, keepStatus, offset });
+        if (!j.ok) throw new Error(String(j.error ?? "Copy failed"));
+        sum.created += Number(j.created) || 0; sum.skipped += Number(j.skipped) || 0; sum.noTemplate += Number(j.noTemplate) || 0;
+        sum.failed += Number(j.failed) || 0; sum.total = Number(j.total) || 0;
+        sum.errors = sum.errors.concat((Array.isArray(j.errors) ? j.errors : []) as { title: string; error: string }[]).slice(0, 20);
+        setProgress(`${Number(j.done) || 0} / ${sum.total}`);
+        offset = typeof j.nextOffset === "number" ? j.nextOffset : null;
+      }
+      setProdRes(sum);
+      if (sum.created) flash(`Copied ${sum.created} products to ${storeName} as drafts`);
+    } catch (e) {
+      setProdRes(sum.created || sum.skipped ? sum : null);
+      setStepErr((x) => ({ ...x, prod: String((e as Error)?.message ?? e) }));
+    }
+    setBusy(""); setProgress("");
+  };
+
+  // (3) Collection: tạo trên Shopify của store này. Chạy lại được (đã có thì bỏ qua, collection thủ công thì thêm sản phẩm còn thiếu).
+  const copyCollections = async () => {
+    if (!src) return;
+    setBusy("coll"); setStepErr((e) => ({ ...e, coll: undefined }));
+    const j = await call("/api/store-kit/clone", "POST", { action: "collections", storeId, sourceStoreId: src });
+    if (j.ok) setCollRes({ created: j.created ?? 0, existing: j.existing ?? 0, skipped: j.skipped ?? 0, failed: j.failed ?? 0, more: !!j.more, results: Array.isArray(j.results) ? j.results : [] });
+    else setStepErr((x) => ({ ...x, coll: String(j.error ?? "Copy failed") }));
+    setBusy("");
+  };
+
+  const tone = (s: CollRow["status"]) => s === "created" ? "var(--green)" : s === "error" ? "var(--red)" : s === "exists" ? "var(--muted)" : "#8A5A00";
+  const label = (s: CollRow["status"]) => s === "created" ? "Created" : s === "exists" ? "Already there" : s === "skipped" ? "Skipped" : s === "pending" ? "Not yet" : "Error";
+
+  return (
+    <div className="card" style={{ padding: "14px 16px", marginBottom: 14 }}>
+      <div style={h3}>Copy catalog from another store</div>
+      <p style={sub}>Bring the templates, products and collections of a store you already run into {storeName}. Do the three steps in order; each one can be run again safely.</p>
+      {err && <div style={badBox}>{err}</div>}
+      {!err && !sources && <div style={{ fontSize: 12.5, color: "var(--muted)" }}>Loading…</div>}
+      {sources && sources.length === 0 && <div style={{ fontSize: 12.5, color: "var(--muted)" }}>No other Shopify store to copy from yet.</div>}
+
+      {sources && sources.length > 0 && (<>
+        <div style={{ display: "flex", gap: 10, alignItems: "center", flexWrap: "wrap", marginBottom: 10 }}>
+          <label style={{ fontSize: 12, fontWeight: 700, color: "var(--muted)" }}>Copy from</label>
+          <select value={src} onChange={(e) => pickSource(e.target.value)} disabled={!!busy} style={{ ...inp, minWidth: 220 }}>
+            {sources.map((s) => <option key={s.id} value={s.id}>{s.name} · {s.products} product{s.products === 1 ? "" : "s"}</option>)}
+          </select>
+        </div>
+
+        {/* 1 · Templates */}
+        <div style={stepRow}>
+          <div style={{ flex: 1, minWidth: 0 }}>
+            <div style={{ fontSize: 13, fontWeight: 700 }}>1 · Templates</div>
+            <div style={{ fontSize: 12, color: "var(--muted)", lineHeight: 1.5 }}>Options, prices, custom options and delivery times. Templates this store already has (same name) are left alone.</div>
+            {tplRes && <div style={{ fontSize: 12.5, marginTop: 6 }}>{tplRes.copied} copied · {tplRes.already} already here{tplRes.failed ? ` · ${tplRes.failed} failed` : ""}</div>}
+            {tplRes && tplRes.noChannel > 0 && <div style={warnBox}>{tplRes.noChannel} template{tplRes.noChannel === 1 ? " has" : "s have"} no sales channel. New products from them are put on Online Store by default.</div>}
+            {stepErr.tpl && <div style={badBox}>{stepErr.tpl}</div>}
+          </div>
+          <button onClick={copyTemplates} disabled={!!busy || !src} style={{ ...ghost, opacity: busy || !src ? 0.55 : 1 }}>{busy === "tpl" ? "Copying…" : "Copy templates"}</button>
+        </div>
+
+        {/* 2 · Products */}
+        <div style={stepRow}>
+          <div style={{ flex: 1, minWidth: 0 }}>
+            <div style={{ fontSize: 13, fontWeight: 700 }}>2 · Products{source ? ` (${source.products})` : ""}</div>
+            <div style={{ fontSize: 12, color: "var(--muted)", lineHeight: 1.5 }}>Saved in FUSION as drafts of this store. Nothing reaches Shopify until you push them in Manage Products · Shopify. A product this store already has (same title) is skipped.</div>
+            <label style={{ display: "inline-flex", gap: 7, alignItems: "center", fontSize: 12.5, marginTop: 6, cursor: "pointer" }}>
+              <input type="checkbox" checked={keepStatus} disabled={!!busy} onChange={(e) => setKeepStatus(e.target.checked)} />
+              Keep the status: products that are Active on the source go live here as soon as they are pushed
+            </label>
+            {prodRes && <div style={{ fontSize: 12.5, marginTop: 6 }}>{prodRes.created} copied · {prodRes.skipped} already here{prodRes.failed ? ` · ${prodRes.failed} failed` : ""}{prodRes.created > 0 && <> · <a href="/shopify-products" style={{ color: "var(--blue)", fontWeight: 700 }}>Open Manage Products to push them</a></>}</div>}
+            {prodRes && prodRes.noTemplate > 0 && <div style={warnBox}>{prodRes.noTemplate} product{prodRes.noTemplate === 1 ? "" : "s"} had no matching template on this store, so they carry their own custom options. Run step 1 first next time.</div>}
+            {prodRes && prodRes.errors.length > 0 && <div style={badBox}>{prodRes.errors.slice(0, 3).map((x) => `${x.title}: ${x.error}`).join(" · ")}</div>}
+            {stepErr.prod && <div style={badBox}>Stopped: {stepErr.prod}</div>}
+          </div>
+          <button onClick={copyProducts} disabled={!!busy || !src || !source || source.products === 0} style={{ ...ghost, opacity: busy || !src || !source || source.products === 0 ? 0.55 : 1 }}>{busy === "prod" ? `Copying ${progress}` : "Copy products"}</button>
+        </div>
+
+        {/* 3 · Collections */}
+        <div style={stepRow}>
+          <div style={{ flex: 1, minWidth: 0 }}>
+            <div style={{ fontSize: 13, fontWeight: 700 }}>3 · Collections</div>
+            <div style={{ fontSize: 12, color: "var(--muted)", lineHeight: 1.5 }}>Created on the Shopify store with the same name, handle, sort order and conditions, and put on Online Store. Automated collections fill themselves as products arrive. Manual collections are filled from products already pushed here, so run this again after pushing.</div>
+            {!connected && <div style={warnBox}>Connect the Shopify app of this store first.</div>}
+            {source && !source.connected && <div style={warnBox}>{source.name} has no Shopify app connected, so its collections cannot be read.</div>}
+            {collRes && <div style={{ fontSize: 12.5, marginTop: 6 }}>{collRes.created} created · {collRes.existing} already here{collRes.skipped ? ` · ${collRes.skipped} skipped` : ""}{collRes.failed ? ` · ${collRes.failed} failed` : ""}</div>}
+            {collRes && collRes.more && <div style={warnBox}>Not everything fitted in one run. Press Copy collections again to continue.</div>}
+            {stepErr.coll && <div style={badBox}>{stepErr.coll}</div>}
+          </div>
+          <button onClick={copyCollections} disabled={!!busy || !src || !connected || !source || !source.connected} style={{ ...ghost, opacity: busy || !src || !connected || !source || !source.connected ? 0.55 : 1 }}>{busy === "coll" ? "Copying…" : "Copy collections"}</button>
+        </div>
+        {collRes && collRes.results.length > 0 && (
+          <table style={{ width: "100%", borderCollapse: "collapse", marginTop: 4 }}>
+            <thead><tr><th style={th}>Collection</th><th style={th}>Type</th><th style={th}>Result</th><th style={th}>Detail</th></tr></thead>
+            <tbody>
+              {collRes.results.map((r) => (
+                <tr key={r.handle}>
+                  <td style={td}><b>{r.title}</b><div style={{ fontSize: 11, color: "var(--muted)" }}>{r.handle}</div></td>
+                  <td style={td}>{r.kind === "automated" ? "Automated" : "Manual"}</td>
+                  <td style={{ ...td, fontWeight: 700, color: tone(r.status), whiteSpace: "nowrap" }}>{label(r.status)}</td>
+                  <td style={{ ...td, color: "var(--muted)" }}>{r.detail}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        )}
+      </>)}
+    </div>
+  );
+}

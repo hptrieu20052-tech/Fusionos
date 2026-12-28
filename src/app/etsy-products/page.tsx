@@ -2,7 +2,7 @@ import { getSession } from "@/lib/auth";
 import { levelOf } from "@/lib/rbac";
 import { db, schema } from "@/lib/db";
 import { and, asc, eq, inArray, isNull, or, ne } from "drizzle-orm";
-import { storeOwnerScopeIds } from "@/lib/scope";
+import { storeOwnerScopeIds, sharedStoreIds } from "@/lib/scope";
 import EtsyProductsClient from "./products-client";
 
 export const dynamic = "force-dynamic";
@@ -33,8 +33,13 @@ export default async function EtsyProductsPage() {
   for (const s of stores) if (s.sellerId) sellerMap.set(s.sellerId, s.sellerName ?? "—");
   const sellers = Array.from(sellerMap, ([id, name]) => ({ id, name })).sort((a, b) => a.name.localeCompare(b.name));
   // Store SHOPIFY (đích để Push to Shopify qua API) — cùng scope seller.
+  // v755 · kèm store được SHARE (store_members): nhiều seller cùng list 1 store Shopify.
+  const sharedShop = await sharedStoreIds(scopeIds);
   const shopWhere = scopeIds
-    ? and(eq(schema.stores.marketplace, "shopify"), inArray(schema.stores.sellerId, scopeIds))
+    ? and(eq(schema.stores.marketplace, "shopify"), or(
+        inArray(schema.stores.sellerId, scopeIds),
+        ...(sharedShop.length ? [inArray(schema.stores.id, sharedShop)] : []),
+      ))
     : eq(schema.stores.marketplace, "shopify");
   const shopifyStores = await db.select({ id: schema.stores.id, name: schema.stores.name, sellerId: schema.stores.sellerId })
     .from(schema.stores).where(and(shopWhere, notDeleted)).orderBy(asc(schema.stores.name));

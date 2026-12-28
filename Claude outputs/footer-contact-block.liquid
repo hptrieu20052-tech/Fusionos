@@ -1,0 +1,9 @@
+{%- liquid
+  assign fusion_contact = ''
+  for policy in shop.policies
+    if policy.url contains 'contact-information'
+      assign fusion_contact = policy.body
+    endif
+  endfor
+  assign fusion_typed = settings.fusion_contact_email | append: settings.fusion_business_name | append: settings.fusion_business_address | append: settings.fusion_business_hours
+-%}<div class="fusion-contact">{%- if fusion_typed != blank -%}{%- if settings.fusion_contact_email != blank -%}<p><strong>Email:</strong> <a href="mailto:{{ settings.fusion_contact_email | escape }}">{{ settings.fusion_contact_email | escape }}</a></p>{%- endif -%}{%- if settings.fusion_business_name != blank -%}<p><strong>Business name:</strong> {{ settings.fusion_business_name | escape }}</p>{%- endif -%}{%- if settings.fusion_business_address != blank -%}<p><strong>Address:</strong> {{ settings.fusion_business_address | escape }}</p>{%- endif -%}{%- if settings.fusion_business_hours != blank -%}<p><strong>Business Day:</strong> {{ settings.fusion_business_hours | escape }}</p>{%- endif -%}{%- elsif fusion_contact != blank -%}{{- fusion_contact -}}{%- endif -%}</div>

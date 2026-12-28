@@ -3,7 +3,7 @@ import { db, schema } from "@/lib/db";
 import { and, eq, inArray } from "drizzle-orm";
 import { getSession } from "@/lib/auth";
 import { levelOf } from "@/lib/rbac";
-import { storeOwnerScopeIds } from "@/lib/scope";
+import { storeOwnerScopeIds, sharedStoreIds, storeInScope } from "@/lib/scope";
 import { payloadOf } from "@/lib/personalization";
 import { titleKey } from "@/lib/title-key";
 import { shopHost, shopifyGraphQL, type ShopifyCred } from "@/lib/shopify";
@@ -106,8 +106,10 @@ export async function POST(req: NextRequest) {
   if (!store || store.marketplace !== "shopify") return NextResponse.json({ ok: false, error: "target store is not Shopify" }, { status: 400 });
 
   // Scope: seller chỉ stage từ listing của mình VÀ tới store của mình
+  // v755 · HOẶC tới store Shopify được SHARE cho mình (store_members) — nhiều seller cùng list 1 store.
+  // Bản nháp mang created_by = seller của shop Etsy nguồn ⇒ ai list người đó thấy/sửa, đơn về người đó.
   const scopeIds = await storeOwnerScopeIds(session);
-  if (scopeIds && (!store.sellerId || !scopeIds.includes(store.sellerId))) {
+  if (!storeInScope(scopeIds, await sharedStoreIds(scopeIds), store.sellerId, store.id)) {
     return NextResponse.json({ ok: false, error: "forbidden: target store not in your scope" }, { status: 403 });
   }
 

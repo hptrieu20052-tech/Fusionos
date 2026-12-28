@@ -48,8 +48,12 @@ export default async function WooProductsPage() {
   const sellers = Array.from(sellerMap, ([id, name]) => ({ id, name })).sort((a, b) => a.name.localeCompare(b.name));
 
   // v752 · store Shopify đích cho nút "Copy to Shopify" — cùng scope seller, bỏ store đã xoá.
+  // v755 · kèm store được SHARE (store_members): nhiều seller cùng list 1 store Shopify.
   const shopWhere = scopeIds
-    ? and(eq(schema.stores.marketplace, "shopify"), inArray(schema.stores.sellerId, scopeIds))
+    ? and(eq(schema.stores.marketplace, "shopify"), or(
+        inArray(schema.stores.sellerId, scopeIds),
+        ...(shared.length ? [inArray(schema.stores.id, shared)] : []),
+      ))
     : eq(schema.stores.marketplace, "shopify");
   const shopifyStores = await db.select({ id: schema.stores.id, name: schema.stores.name })
     .from(schema.stores).where(and(shopWhere, notDeleted)).orderBy(asc(schema.stores.name));
