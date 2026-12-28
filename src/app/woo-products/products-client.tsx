@@ -92,19 +92,28 @@ export default function WooProductsClient({ stores, sellers, shopifyStores, canE
     }).catch(() => { if (!dead) setCopyTpls([]); });
     return () => { dead = true; };
   }, [copyOpen, copyStore]);
+  const [copyDone, setCopyDone] = useState(0);
   const copyToShopify = async () => {
-    const ids = Array.from(sel).slice(0, 50);
+    const ids = Array.from(sel);
     if (!ids.length || !copyStore) return;
-    setCopyBusy(true); setCopyErr("");
-    try {
-      const r = await fetch("/api/woo-products/push-shopify", {
-        method: "POST", headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ storeId, productIds: ids, shopifyStoreId: copyStore, templateId: copyTpl || undefined }),
-      });
-      const j = await r.json().catch(() => null);
-      if (j && Array.isArray(j.results)) setCopyRes(j.results);
-      else setCopyErr((j && j.error) || "Could not copy — try again");
-    } catch { setCopyErr("Network error — try again"); }
+    setCopyBusy(true); setCopyErr(""); setCopyDone(0);
+    let all: { id: number; title: string; ok: boolean; error?: string }[] = [];
+    let err = "";
+    // v753 · gửi từng lô 25 sản phẩm nên chọn bao nhiêu cũng chép hết; lỗi giữa chừng thì dừng và báo đã xong bao nhiêu
+    for (let i = 0; i < ids.length; i += 25) {
+      try {
+        const r = await fetch("/api/woo-products/push-shopify", {
+          method: "POST", headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ storeId, productIds: ids.slice(i, i + 25), shopifyStoreId: copyStore, templateId: copyTpl || undefined }),
+        });
+        const j = await r.json().catch(() => null);
+        if (j && Array.isArray(j.results)) all = all.concat(j.results);
+        else { err = (j && j.error) || "Could not copy — try again"; break; }
+      } catch { err = "Network error — try again"; break; }
+      setCopyDone(Math.min(i + 25, ids.length));
+    }
+    if (all.length) setCopyRes(all);
+    if (err) setCopyErr(err + (all.length ? ` (stopped after ${all.length} of ${ids.length})` : ""));
     setCopyBusy(false);
   };
 
@@ -136,9 +145,20 @@ export default function WooProductsClient({ stores, sellers, shopifyStores, canE
 
   // ── Bulk chọn nhiều + đổi status hàng loạt (Woo products/batch) ──
   const toggleSel = (id: number) => setSel((s0) => { const n = new Set(s0); if (n.has(id)) n.delete(id); else n.add(id); return n; });
-  const toggleAll = () => setSel((s0) => (s0.size === shown.length ? new Set<number>() : new Set(shown.map((p) => p.id))));
+  // v753 · ô tick ở tiêu đề = cả trang đang xem; "Select all N" lấy mọi sản phẩm khớp bộ lọc ở tất cả các trang.
+  const allShownOn = shown.length > 0 && shown.every((p) => sel.has(p.id));
+  const toggleAll = () => setSel(allShownOn ? new Set<number>() : new Set(shown.map((p) => p.id)));
+  const [selBusy, setSelBusy] = useState(false);
+  const selectAllPages = async () => {
+    setSelBusy(true);
+    const j = await fetch(`/api/woo-products?storeId=${storeId}&idsOnly=1&search=${encodeURIComponent(search)}&status=${fStatus}&category=${fCat || ""}&seller=${fSeller}&template=${fTpl}`).then((r) => r.json()).catch(() => ({ ok: false, error: "network" }));
+    setSelBusy(false);
+    if (j.ok && Array.isArray(j.ids)) setSel(new Set<number>(j.ids as number[]));
+    else flash("✗ " + (j.error ?? "Error"));
+  };
+  const tooMany = () => { if (sel.size <= 100) return false; flash("✗ Max 100 products per action here — Copy to Shopify has no limit"); return true; };
   const bulkStatus = async (status: "publish" | "draft") => {
-    if (!sel.size) return;
+    if (!sel.size || tooMany()) return;
     setBusy(true);
     const j = await fetch("/api/woo-products", { method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ storeId, ids: Array.from(sel), status }) }).then((r) => r.json()).catch(() => ({ ok: false, error: "network" }));
     setBusy(false);
@@ -150,6 +170,7 @@ export default function WooProductsClient({ stores, sellers, shopifyStores, canE
   const [isAdminView, setIsAdminView] = useState(false); // v527 · GET trả admin=true khi user không bị scope
   const [bulk, setBulk] = useState<typeof emptyBulk | null>(null);
   const bulkApply = async () => {
+    if (tooMany()) return;
     if (!bulk || !sel.size) return;
     if (!bulk.regularPrice.trim() && !bulk.salePrice.trim() && !bulk.description.trim() && !bulk.setTypes && !bulk.owner) { flash("✗ Fill at least one field (blank = keep current)"); return; }
     setSaving(true);
@@ -365,6 +386,9 @@ export default function WooProductsClient({ stores, sellers, shopifyStores, canE
           {sel.size > 0 && canEdit && (
             <span style={{ display: "inline-flex", gap: 8, alignItems: "center", background: WOO_SOFT, border: `1px solid ${WOO_LINE}`, borderRadius: 10, padding: "5px 10px" }}>
               <b style={{ fontSize: 12 }}>{sel.size} selected</b>
+              {allShownOn && total > shown.length && sel.size < total && (
+                <button onClick={selectAllPages} disabled={selBusy} style={{ ...btnGhost, padding: "4px 12px", fontSize: 12, borderColor: WOO, color: WOO }}>{selBusy ? "Selecting…" : `Select all ${total}`}</button>
+              )}
               <button onClick={() => bulkStatus("publish")} style={{ ...btnGhost, padding: "4px 12px", fontSize: 12 }}>Set Active</button>
               <button onClick={() => bulkStatus("draft")} style={{ ...btnGhost, padding: "4px 12px", fontSize: 12 }}>Set Draft</button>
               <button onClick={() => setBulk({ ...emptyBulk })} style={{ ...btnGhost, padding: "4px 12px", fontSize: 12, borderColor: WOO, color: WOO }}>✎ Bulk edit</button>
@@ -379,7 +403,7 @@ export default function WooProductsClient({ stores, sellers, shopifyStores, canE
         </div>
         <table style={{ width: "100%", borderCollapse: "collapse", minWidth: 860 }}>
           <thead><tr>
-            <th style={{ ...th, width: 36 }}><input type="checkbox" checked={shown.length > 0 && sel.size === shown.length} onChange={toggleAll} /></th>
+            <th style={{ ...th, width: 36 }}><input type="checkbox" checked={allShownOn} onChange={toggleAll} /></th>
             <th style={{ ...th, width: 70 }}>Image</th>
             <th style={th}>Title</th>
             <th style={{ ...th, width: 170 }}>Store / Seller</th>
@@ -470,7 +494,6 @@ export default function WooProductsClient({ stores, sellers, shopifyStores, canE
             </L>
             <div style={{ fontSize: 11.5, color: "var(--muted)", lineHeight: 1.5, marginBottom: 12 }}>
               Copied: title, description, images, tags, categories (added as tags) and custom options. Style / Size / Color are not part of the Woo product (they come from Product Types), so on Shopify they come from the template picked here.
-              {sel.size > 50 ? " Only the first 50 ticked products are copied per click." : ""}
             </div>
             {copyErr && <div style={{ fontSize: 12.5, color: "var(--red)", background: "var(--red-soft)", borderRadius: 10, padding: "8px 10px", marginBottom: 12 }}>{copyErr}</div>}
             {copyRes && (
@@ -486,7 +509,7 @@ export default function WooProductsClient({ stores, sellers, shopifyStores, canE
             <div style={{ display: "flex", gap: 8, justifyContent: "flex-end", marginTop: 4, flexWrap: "wrap" }}>
               <button onClick={() => setCopyOpen(false)} disabled={copyBusy} style={btnGhost}>{copyRes ? "Close" : "Cancel"}</button>
               {copyRes && copyRes.some((r) => r.ok) && <a href="/shopify-products" style={{ ...btnBlue, textDecoration: "none", display: "inline-block" }}>Open Manage Products · Shopify</a>}
-              {!copyRes && <button onClick={copyToShopify} disabled={copyBusy || !copyStore} style={{ ...btnBlue, opacity: copyBusy || !copyStore ? 0.6 : 1 }}>{copyBusy ? "Copying…" : `Copy ${Math.min(sel.size, 50)} product${Math.min(sel.size, 50) === 1 ? "" : "s"}`}</button>}
+              {!copyRes && <button onClick={copyToShopify} disabled={copyBusy || !copyStore} style={{ ...btnBlue, opacity: copyBusy || !copyStore ? 0.6 : 1 }}>{copyBusy ? `Copying ${copyDone} / ${sel.size}…` : `Copy ${sel.size} product${sel.size === 1 ? "" : "s"}`}</button>}
             </div>
           </div>
         </div>

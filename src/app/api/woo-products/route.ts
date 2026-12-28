@@ -147,6 +147,31 @@ export async function GET(req: NextRequest) {
         qs.set("include", ids.join(","));
       } catch { /* chưa migrate → bỏ qua filter */ }
     }
+    // v753 · idsOnly=1 → id của MỌI sản phẩm khớp bộ lọc (không phân trang) cho nút "Select all N".
+    // Đi từng trang 100 của Woo, tối đa 20 trang (2.000 sản phẩm). Seller bị scope chỉ nhận id mình được thấy.
+    if (q.get("idsOnly") === "1") {
+      qs.set("per_page", "100");
+      qs.set("_fields", "id");
+      const ids: number[] = [];
+      for (let pg = 1; pg <= 20; pg++) {
+        qs.set("page", String(pg));
+        const rr = await wooApiFull(st.cred, `products?${qs}`);
+        const rows = (Array.isArray(rr.data) ? rr.data : []) as Record<string, unknown>[];
+        for (const x of rows) { const n = Number(x.id) || 0; if (n > 0 && ids.indexOf(n) < 0) ids.push(n); }
+        if (!rows.length || pg >= rr.totalPages) break;
+      }
+      let out = ids;
+      if (st.scoped && ids.length) {
+        try {
+          const owners = await db.select({ pid: schema.wooProductOwners.productId, by: schema.wooProductOwners.createdBy })
+            .from(schema.wooProductOwners).where(eq(schema.wooProductOwners.storeId, st.id));
+          const ownerMap = new Map(owners.map((o) => [o.pid, o.by]));
+          const admins = await adminUserIds();
+          out = ids.filter((id) => { const o = ownerMap.get(id); return !o || o === session.sub || admins.includes(o); });
+        } catch { /* bảng chưa migrate → giữ nguyên */ }
+      }
+      return NextResponse.json({ ok: true, ids: out, total: out.length });
+    }
     const r = await wooApiFull(st.cred, `products?${qs}`);
     const list = (Array.isArray(r.data) ? r.data : []) as Record<string, unknown>[];
     let products = list.map(slimProduct).map((p) => ({ ...p, editable: true, creator: "", tplName: "" }));
