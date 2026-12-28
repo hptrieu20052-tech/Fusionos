@@ -17,6 +17,9 @@ export const maxDuration = 300;
 //   GET  ?storeId=<đích>                                   → các store nguồn có thể chọn + số sản phẩm
 //   POST { action:"products",    storeId, sourceStoreId, keepStatus, offset }  → bản nháp ở store đích (từng lô)
 //   POST { action:"collections", storeId, sourceStoreId }                      → tạo collection trên Shopify đích
+//   POST { action:"pending",     storeId, sourceStoreId }                      → id các bản nháp vừa chép CHƯA lên Shopify (để giao diện Push)
+// v758 · collection THỦ CÔNG: bản nháp chưa lên Shopify được GHI SẴN collection vào dòng listing (cột collections) —
+// Push là tự vào collection (applyTplExtras cộng collection riêng của bản nháp), cột Collections hiện ngay.
 // CHỈ ADMIN: chép mọi listing của store nguồn, kể cả listing của seller khác.
 
 type StoreRow = typeof schema.stores.$inferSelect;
@@ -69,6 +72,21 @@ export async function POST(req: NextRequest) {
   if ("error" in pair) return NextResponse.json({ ok: false, error: pair.error }, { status: pair.status });
   const { target, source } = pair;
   const action = String(b.action ?? "");
+
+  // ------------------------------------------------------------------ PENDING (bản nháp của lần chép, chưa Push)
+  if (action === "pending") {
+    // Chỉ bản nháp TRÙNG TITLE với listing đang có trên Shopify của store nguồn — không đụng bản nháp
+    // người khác đang làm dở ở store đích.
+    const srcLive = await db.select({ title: schema.shopifyProducts.title }).from(schema.shopifyProducts)
+      .where(and(eq(schema.shopifyProducts.storeId, source.id), ne(schema.shopifyProducts.shopifyProductId, ""), ne(schema.shopifyProducts.status, "ARCHIVED")));
+    const want: Record<string, boolean> = {};
+    for (const r of srcLive) { const k = dupKey(r.title); if (k) want[k] = true; }
+    const drafts = await db.select({ id: schema.shopifyProducts.id, title: schema.shopifyProducts.title }).from(schema.shopifyProducts)
+      .where(and(eq(schema.shopifyProducts.storeId, target.id), eq(schema.shopifyProducts.shopifyProductId, "")))
+      .orderBy(asc(schema.shopifyProducts.createdAt), asc(schema.shopifyProducts.id));
+    const ids = drafts.filter((d) => { const k = dupKey(d.title); return !!k && want[k]; }).map((d) => d.id);
+    return NextResponse.json({ ok: true, ids, total: ids.length });
+  }
 
   // ------------------------------------------------------------------ PRODUCTS
   if (action === "products") {
@@ -136,12 +154,25 @@ export async function POST(req: NextRequest) {
 
     // Sản phẩm ĐÃ CÓ trên Shopify của store đích (trong FUSION): handle → GID, và titleKey → GID để khớp khi
     // Shopify đặt handle khác đi. Handle của store nguồn → titleKey lấy từ listing của store nguồn.
-    const tgtRows = await db.select({ handle: schema.shopifyProducts.handle, title: schema.shopifyProducts.title, gid: schema.shopifyProducts.shopifyProductId })
-      .from(schema.shopifyProducts).where(and(eq(schema.shopifyProducts.storeId, target.id), ne(schema.shopifyProducts.shopifyProductId, "")));
+    const allTgt = await db.select({ id: schema.shopifyProducts.id, handle: schema.shopifyProducts.handle, title: schema.shopifyProducts.title, gid: schema.shopifyProducts.shopifyProductId, collections: schema.shopifyProducts.collections })
+      .from(schema.shopifyProducts).where(eq(schema.shopifyProducts.storeId, target.id));
+    const tgtRows = allTgt.filter((r) => !!r.gid);
     const gidByHandle: Record<string, string> = {}, gidByTitle: Record<string, string> = {}, handleByGid: Record<string, string> = {};
     for (const r of tgtRows) {
       if (r.handle) { gidByHandle[r.handle] = r.gid; handleByGid[r.gid] = r.handle; }
       const k = titleKey(r.title); if (k && !gidByTitle[k]) gidByTitle[k] = r.gid;
+    }
+    // v758 · BẢN NHÁP chưa lên Shopify của store đích: khớp theo handle (bản chép giữ handle nguồn) rồi theo title.
+    // Collection thủ công được ghi sẵn vào cột collections của bản nháp → Push là tự vào collection.
+    type DraftColl = { id: string; title: string };
+    const draftByHandle: Record<string, string> = {}, draftByTitle: Record<string, string> = {};
+    const draftColls: Record<string, DraftColl[]> = {};
+    const draftTouched: Record<string, boolean> = {};
+    for (const r of allTgt) {
+      if (r.gid) continue;
+      if (r.handle && !draftByHandle[r.handle]) draftByHandle[r.handle] = r.id;
+      const k = titleKey(r.title); if (k && !draftByTitle[k]) draftByTitle[k] = r.id;
+      draftColls[r.id] = (Array.isArray(r.collections) ? (r.collections as DraftColl[]) : []).filter((c) => c && c.id).map((c) => ({ id: String(c.id), title: String(c.title ?? "") }));
     }
     const srcRows = await db.select({ handle: schema.shopifyProducts.handle, title: schema.shopifyProducts.title })
       .from(schema.shopifyProducts).where(eq(schema.shopifyProducts.storeId, source.id));
@@ -152,6 +183,12 @@ export async function POST(req: NextRequest) {
       const t = srcTitleByHandle[srcHandle];
       const k = t ? titleKey(t) : "";
       return k && gidByTitle[k] ? gidByTitle[k] : null;
+    };
+    const targetDraftFor = (srcHandle: string): string | null => {
+      if (draftByHandle[srcHandle]) return draftByHandle[srcHandle];
+      const t = srcTitleByHandle[srcHandle];
+      const k = t ? titleKey(t) : "";
+      return k && draftByTitle[k] ? draftByTitle[k] : null;
     };
 
     type Res = { handle: string; title: string; kind: "automated" | "manual"; status: "created" | "exists" | "skipped" | "error" | "pending"; detail: string };
@@ -173,8 +210,16 @@ export async function POST(req: NextRequest) {
         if (!c.ruleSet) {
           const srcHandles = await readCollectionProductHandles(sCred, c.id);
           const want: string[] = [];
-          let missing = 0;
-          for (const h of srcHandles) { const g = targetGidFor(h); if (g) { if (want.indexOf(g) < 0) want.push(g); } else missing++; }
+          let missing = 0, queued = 0;
+          const title = existing ? existing.title : c.title;
+          for (const h of srcHandles) {
+            const g = targetGidFor(h);
+            if (g) { if (want.indexOf(g) < 0) want.push(g); continue; }
+            const d = targetDraftFor(h);
+            if (!d) { missing++; continue; }
+            if (!draftColls[d].some((x) => x.id === id)) { draftColls[d].push({ id, title }); draftTouched[d] = true; }
+            queued++;
+          }
           let add = want;
           if (existing && want.length) {
             const inTarget = await readCollectionProductHandles(tCred, id);
@@ -183,8 +228,9 @@ export async function POST(req: NextRequest) {
             add = want.filter((g) => !(handleByGid[g] && hasIt[handleByGid[g]]));
           }
           for (const part of chunk(add, 200)) await collectionAddProducts(tCred, id, part);
-          notes.push(`${add.length} product${add.length === 1 ? "" : "s"} added`);
-          if (missing) notes.push(`${missing} not on this store yet — push the products, then run again`);
+          if (add.length || !queued) notes.push(`${add.length} product${add.length === 1 ? "" : "s"} added`);
+          if (queued) notes.push(`${queued} draft${queued === 1 ? "" : "s"} will join when pushed`);
+          if (missing) notes.push(`${missing} not copied to this store`);
         } else if (!existing) {
           notes.push(`${c.ruleSet.rules.length} condition${c.ruleSet.rules.length === 1 ? "" : "s"} copied`);
         }
@@ -202,10 +248,18 @@ export async function POST(req: NextRequest) {
         results.push({ handle: c.handle, title: c.title, kind, status: "error", detail: short(e) });
       }
     }
+    // Ghi collection đã xếp vào các bản nháp (chỉ dòng có thay đổi). Lỗi ghi không làm hỏng kết quả trên Shopify.
+    let draftsTagged = 0;
+    for (const did of Object.keys(draftTouched)) {
+      try {
+        await db.update(schema.shopifyProducts).set({ collections: draftColls[did], updatedAt: new Date() }).where(eq(schema.shopifyProducts.id, did));
+        draftsTagged++;
+      } catch { /* bản nháp này sẽ được gắn ở lần chạy sau */ }
+    }
     const count = (s: Res["status"]) => results.filter((r) => r.status === s).length;
     return NextResponse.json({
       ok: true, results, created: count("created"), existing: count("exists"), skipped: count("skipped"), failed: count("error"),
-      more: count("pending") > 0, store: target.name, source: source.name,
+      more: count("pending") > 0, draftsTagged, store: target.name, source: source.name,
     });
   }
 
