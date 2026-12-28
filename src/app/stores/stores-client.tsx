@@ -5,6 +5,7 @@ import { MarketplaceLogo } from "@/components/marketplace-logo";
 import { useConfirm } from "@/components/confirm-provider";
 import { useLang } from "@/components/lang-provider";
 import { IconSettings, IconTrash, IconLink, IconPuzzle, IconRefresh, IconKey, IconDownload, IconWarn, IconCopy, IconStar } from "@/components/icons";
+import { StoreKitModal } from "./store-kit";
 
 type Store = {
   id: string; name: string; marketplace: string; connectMethod: string; status: string;
@@ -346,6 +347,7 @@ function EditStoreModal({ store, sellers, isSeller, close, reload, flash }: { st
   const [shBusy, setShBusy] = useState(false);
   const [shSaved, setShSaved] = useState(store.shopify?.hasApp ?? false);
   const [shCheck, setShCheck] = useState<{ ok: boolean; text: string } | null>(null);
+  const [kitOpen, setKitOpen] = useState(false); // v748 · Store template (launch checklist + policy/trang/menu)
   const saveShopify = async () => {
     if (!shDomain.trim() || !shClientId.trim() || (!shSecret.trim() && !store.shopify?.hasApp)) {
       flash("✗ Enter Shop domain + Client ID + Client Secret"); return;
@@ -677,6 +679,12 @@ function EditStoreModal({ store, sellers, isSeller, close, reload, flash }: { st
           <div style={{ fontSize: 11, color: "var(--muted)", marginTop: 8, lineHeight: 1.5 }}>
             Flow: <b>Save app</b> → <b>Check connection</b> (confirms the shop name) → <b>Register webhooks</b>. After that, new Shopify orders arrive automatically and tracking is pushed back to Shopify.
           </div>
+          {/* v748 · Store template: checklist setup store mới + publish policy / trang / menu footer theo bộ mẫu */}
+          <div style={{ display: "flex", alignItems: "center", gap: 10, marginTop: 10, paddingTop: 10, borderTop: "1px solid #CDEFD8" }}>
+            <button onClick={() => setKitOpen(true)} style={{ ...btnGhost, fontSize: 12.5, color: "var(--ink)" }}>Store template &amp; launch checklist</button>
+            <span style={{ fontSize: 11.5, color: "var(--muted)" }}>Policies, pages and footer menus from a template, plus every step to launch this store.</span>
+          </div>
+          {kitOpen && <StoreKitModal storeId={store.id} close={() => setKitOpen(false)} flash={flash} />}
         </div>
       )}
 
