@@ -47,5 +47,12 @@ export default async function WooProductsPage() {
   } catch { /* bảng store_members chưa migrate → chỉ chủ store */ }
   const sellers = Array.from(sellerMap, ([id, name]) => ({ id, name })).sort((a, b) => a.name.localeCompare(b.name));
 
-  return <WooProductsClient stores={stores} sellers={sellers} canEdit={lvl >= 2} />;
+  // v752 · store Shopify đích cho nút "Copy to Shopify" — cùng scope seller, bỏ store đã xoá.
+  const shopWhere = scopeIds
+    ? and(eq(schema.stores.marketplace, "shopify"), inArray(schema.stores.sellerId, scopeIds))
+    : eq(schema.stores.marketplace, "shopify");
+  const shopifyStores = await db.select({ id: schema.stores.id, name: schema.stores.name })
+    .from(schema.stores).where(and(shopWhere, notDeleted)).orderBy(asc(schema.stores.name));
+
+  return <WooProductsClient stores={stores} sellers={sellers} shopifyStores={shopifyStores} canEdit={lvl >= 2} />;
 }

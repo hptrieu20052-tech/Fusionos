@@ -51,7 +51,7 @@ async function compressImage(file: File): Promise<string> {
   } finally { URL.revokeObjectURL(url); }
 }
 
-export default function WooProductsClient({ stores, sellers, canEdit }: { stores: StoreOpt[]; sellers: { id: string; name: string }[]; canEdit: boolean }) {
+export default function WooProductsClient({ stores, sellers, shopifyStores, canEdit }: { stores: StoreOpt[]; sellers: { id: string; name: string }[]; shopifyStores: { id: string; name: string }[]; canEdit: boolean }) {
   const [storeId, setStoreId] = useState(stores[0]?.id ?? "");
   const store = stores.find((s) => s.id === storeId);
   const [products, setProducts] = useState<Prod[]>([]);
@@ -72,6 +72,41 @@ export default function WooProductsClient({ stores, sellers, canEdit }: { stores
   const [msg, setMsg] = useState("");
   const [zoom, setZoom] = useState(""); // v562 · lightbox phóng to thumbnail
   const flash = (m: string) => { setMsg(m); setTimeout(() => setMsg(""), 4000); };
+
+  // v752 · Copy to Shopify — stage các dòng đã tick thành BẢN NHÁP bên Manage Products · Shopify.
+  const [copyOpen, setCopyOpen] = useState(false);
+  const [copyStore, setCopyStore] = useState(shopifyStores[0]?.id ?? "");
+  const [copyTpls, setCopyTpls] = useState<{ id: string; name: string }[]>([]);
+  const [copyTpl, setCopyTpl] = useState("");
+  const [copyBusy, setCopyBusy] = useState(false);
+  const [copyErr, setCopyErr] = useState("");
+  const [copyRes, setCopyRes] = useState<{ id: number; title: string; ok: boolean; error?: string }[] | null>(null);
+  useEffect(() => {
+    if (!copyOpen || !copyStore) { setCopyTpls([]); return; }
+    let dead = false;
+    setCopyTpl("");
+    fetch(`/api/shopify-templates?storeId=${copyStore}`).then((r) => r.json()).then((j) => {
+      if (dead) return;
+      const list = j && j.ok && Array.isArray(j.templates) ? (j.templates as { id: string; name: string }[]) : [];
+      setCopyTpls(list.map((t) => ({ id: String(t.id), name: String(t.name) })));
+    }).catch(() => { if (!dead) setCopyTpls([]); });
+    return () => { dead = true; };
+  }, [copyOpen, copyStore]);
+  const copyToShopify = async () => {
+    const ids = Array.from(sel).slice(0, 50);
+    if (!ids.length || !copyStore) return;
+    setCopyBusy(true); setCopyErr("");
+    try {
+      const r = await fetch("/api/woo-products/push-shopify", {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ storeId, productIds: ids, shopifyStoreId: copyStore, templateId: copyTpl || undefined }),
+      });
+      const j = await r.json().catch(() => null);
+      if (j && Array.isArray(j.results)) setCopyRes(j.results);
+      else setCopyErr((j && j.error) || "Could not copy — try again");
+    } catch { setCopyErr("Network error — try again"); }
+    setCopyBusy(false);
+  };
 
   const loadCats = useCallback(async (sid: string) => {
     if (!sid) return;
@@ -335,6 +370,9 @@ export default function WooProductsClient({ stores, sellers, canEdit }: { stores
               <button onClick={() => setBulk({ ...emptyBulk })} style={{ ...btnGhost, padding: "4px 12px", fontSize: 12, borderColor: WOO, color: WOO }}>✎ Bulk edit</button>
               <button onClick={() => delProducts(Array.from(sel))} style={{ ...btnGhost, padding: "4px 12px", fontSize: 12, color: "var(--red)", borderColor: "#F3C2C0" }}>🗑 Delete</button>
               <button onClick={exportCsv} style={{ ...btnGhost, padding: "4px 12px", fontSize: 12 }}>Export</button>
+              {shopifyStores.length > 0 && (
+                <button onClick={() => { setCopyRes(null); setCopyErr(""); setCopyOpen(true); }} style={{ ...btnGhost, padding: "4px 12px", fontSize: 12 }}>Copy to Shopify</button>
+              )}
             </span>
           )}
           <span style={{ marginLeft: "auto", fontSize: 12, color: "var(--muted)", fontWeight: 700 }}>Page {page} / {totalPages}</span>
@@ -410,6 +448,49 @@ export default function WooProductsClient({ stores, sellers, canEdit }: { stores
           </div>
         )}
       </div>
+
+      {/* v752 · Copy to Shopify — bản nháp bên Manage Products · Shopify, chưa gửi gì lên Shopify */}
+      {copyOpen && (
+        <div style={{ position: "fixed", inset: 0, background: "rgba(15,20,40,.55)", zIndex: 200, overflowY: "auto", padding: "36px 16px" }} onClick={() => !copyBusy && setCopyOpen(false)}>
+          <div className="panel" style={{ width: 560, maxWidth: "100%", padding: 20, margin: "0 auto", background: "#fff", border: "1px solid var(--line)", borderRadius: 16, boxShadow: "0 24px 70px rgba(15,20,40,.35)" }} onClick={(e) => e.stopPropagation()}>
+            <b style={{ fontSize: 15 }}>Copy {sel.size} product{sel.size === 1 ? "" : "s"} to Shopify</b>
+            <div style={{ fontSize: 12, color: "var(--muted)", margin: "6px 0 12px", lineHeight: 1.5 }}>
+              Nothing is sent to Shopify yet. Products are staged as <b>DRAFT</b> in <b>Manage Products · Shopify</b> — finish them there, then hit <b>Push to Shopify</b> to create them live.
+            </div>
+            <L label="Destination store">
+              <select value={copyStore} onChange={(e) => setCopyStore(e.target.value)} style={inp} disabled={copyBusy || !!copyRes}>
+                {shopifyStores.map((st) => <option key={st.id} value={st.id}>{st.name}</option>)}
+              </select>
+            </L>
+            <L label="Template of the destination store (options, variants, prices)">
+              <select value={copyTpl} onChange={(e) => setCopyTpl(e.target.value)} style={inp} disabled={copyBusy || !!copyRes}>
+                <option value="">No template — one variant at the Woo price</option>
+                {copyTpls.map((t) => <option key={t.id} value={t.id}>{t.name}</option>)}
+              </select>
+            </L>
+            <div style={{ fontSize: 11.5, color: "var(--muted)", lineHeight: 1.5, marginBottom: 12 }}>
+              Copied: title, description, images, tags, categories (added as tags) and custom options. Style / Size / Color are not part of the Woo product (they come from Product Types), so on Shopify they come from the template picked here.
+              {sel.size > 50 ? " Only the first 50 ticked products are copied per click." : ""}
+            </div>
+            {copyErr && <div style={{ fontSize: 12.5, color: "var(--red)", background: "var(--red-soft)", borderRadius: 10, padding: "8px 10px", marginBottom: 12 }}>{copyErr}</div>}
+            {copyRes && (
+              <div style={{ border: "1px solid var(--line)", borderRadius: 10, padding: "8px 10px", marginBottom: 12, maxHeight: 240, overflowY: "auto", fontSize: 12, lineHeight: 1.5 }}>
+                <div style={{ fontWeight: 700, marginBottom: 6 }}>{copyRes.filter((r) => r.ok).length} staged · {copyRes.filter((r) => !r.ok).length} not copied</div>
+                {copyRes.map((r) => (
+                  <div key={r.id} style={{ padding: "3px 0", color: r.ok ? "var(--ink)" : "var(--red)" }}>
+                    <b>{r.ok ? "Staged" : "Skipped"}</b> · {r.title}{r.error ? ` — ${r.error}` : ""}
+                  </div>
+                ))}
+              </div>
+            )}
+            <div style={{ display: "flex", gap: 8, justifyContent: "flex-end", marginTop: 4, flexWrap: "wrap" }}>
+              <button onClick={() => setCopyOpen(false)} disabled={copyBusy} style={btnGhost}>{copyRes ? "Close" : "Cancel"}</button>
+              {copyRes && copyRes.some((r) => r.ok) && <a href="/shopify-products" style={{ ...btnBlue, textDecoration: "none", display: "inline-block" }}>Open Manage Products · Shopify</a>}
+              {!copyRes && <button onClick={copyToShopify} disabled={copyBusy || !copyStore} style={{ ...btnBlue, opacity: copyBusy || !copyStore ? 0.6 : 1 }}>{copyBusy ? "Copying…" : `Copy ${Math.min(sel.size, 50)} product${Math.min(sel.size, 50) === 1 ? "" : "s"}`}</button>}
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* v508 · Bulk edit modal — giá / description cho các dòng đã tick */}
       {bulk && (
