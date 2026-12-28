@@ -224,7 +224,16 @@ export default function ShopifyProductsClient({ stores, sellers, canEdit, isAdmi
   // (không dò theo title nữa: title có thể đã bị AI đổi, hoặc trùng nhau giữa 2 product).
   const [pidFilter, setPidFilter] = useState(() => { if (typeof window === "undefined") return "";
     try { return new URLSearchParams(window.location.search).get("pid") ?? ""; } catch { return ""; } });
-  const [sellerFilter, setSellerFilter] = useState(""); const [storeFilter, setStoreFilter] = useState("");
+  // v749 · STORE ĐANG XEM. Admin có từ 2 store Shopify trở lên: ô chọn store ở góc trên vừa LỌC danh sách
+  // vừa là store để Sync (trước đây ô đó chỉ chọn store Sync, danh sách vẫn trộn mọi store). Mặc định mở
+  // store đầu tiên; mở bằng link ?pid= thì để "All stores" kẻo listing được dẫn tới bị ẩn.
+  const storeCtx = isAdmin && stores.length > 1;
+  const [sellerFilter, setSellerFilter] = useState("");
+  const [storeFilter, setStoreFilter] = useState(() => {
+    if (!storeCtx) return "";
+    if (typeof window !== "undefined") { try { if (new URLSearchParams(window.location.search).get("pid")) return ""; } catch { /* noop */ } }
+    return stores[0]?.id ?? "";
+  });
   const [typeFilter, setTypeFilter] = useState(""); const [categoryFilter, setCategoryFilter] = useState(""); const [collectionFilter, setCollectionFilter] = useState("");
   // Lọc theo trạng thái Shopify — listing đẩy từ Etsy sang luôn là DRAFT, lọc "Draft" để soát trước khi bật Active.
   const [statusFilter, setStatusFilter] = useState("");
@@ -243,7 +252,6 @@ export default function ShopifyProductsClient({ stores, sellers, canEdit, isAdmi
   const [sortEtsy, setSortEtsy] = useState(false);     // v596 · sắp xếp theo ĐƠN ETSY gốc — chọn design cho ads
   const [sel, setSel] = useState<Set<string>>(new Set());
   const [page, setPage] = useState(1); const [pageSize, setPageSize] = useState(20);
-  const [syncStore, setSyncStore] = useState(stores[0]?.id ?? "");
   const [editId, setEditId] = useState<string | null>(null);
   const [edit, setEdit] = useState<Detail | null>(null);
   const [vidCode, setVidCode] = useState(""); // ô dán #Video ID trong Edit modal
@@ -668,14 +676,18 @@ export default function ShopifyProductsClient({ stores, sellers, canEdit, isAdmi
   const selDone = useMemo(() => rows.filter((r) => sel.has(r.id) && r.aiAt).length, [rows, sel]);
   const selTodo = useMemo(() => rows.filter((r) => sel.has(r.id) && !r.aiAt).length, [rows, sel]);
   const selDirty = useMemo(() => rows.filter((r) => sel.has(r.id) && r.dirty).length, [rows, sel]);
-  const anyFilter = !!(kw.trim() || sellerFilter || storeFilter || typeFilter || categoryFilter || collectionFilter || statusFilter || aiFilter || feedFilter || prepFilter || riskFilter || videoFilter || adsFilter || pidFilter);
-  const clearFilters = () => { setKw(""); setSellerFilter(""); setStoreFilter(""); setTypeFilter(""); setCollectionFilter(""); setCategoryFilter(""); setStatusFilter(""); setAiFilter(""); setFeedFilter(""); setPrepFilter(""); setRiskFilter(""); setVideoFilter(""); setPidFilter(""); };
+  // v749 · với admin nhiều store, store đang xem là NGỮ CẢNH chứ không phải bộ lọc → không tính vào "Clear filters".
+  const anyFilter = !!(kw.trim() || sellerFilter || (!storeCtx && storeFilter) || typeFilter || categoryFilter || collectionFilter || statusFilter || aiFilter || feedFilter || prepFilter || riskFilter || videoFilter || adsFilter || pidFilter);
+  const clearFilters = () => { setKw(""); setSellerFilter(""); if (!storeCtx) setStoreFilter(""); setTypeFilter(""); setCollectionFilter(""); setCategoryFilter(""); setStatusFilter(""); setAiFilter(""); setFeedFilter(""); setPrepFilter(""); setRiskFilter(""); setVideoFilter(""); setPidFilter(""); };
   const allChecked = paged.length > 0 && paged.every((r) => sel.has(r.id));
   const toggleAll = () => { const n = new Set(sel); if (allChecked) paged.forEach((r) => n.delete(r.id)); else paged.forEach((r) => n.add(r.id)); setSel(n); };
   const toggle = (id: string) => { const n = new Set(sel); n.has(id) ? n.delete(id) : n.add(id); setSel(n); };
 
   const doSync = async () => {
-    if (!syncStore) return flash("✗ No Shopify store yet — add a store + API credentials in Stores first", false);
+    if (!stores.length) return flash("✗ No Shopify store yet — add a store + API credentials in Stores first", false);
+    // v749 · Sync đúng store đang xem; đang để "All stores" thì bắt chọn 1 store (không đoán).
+    const syncStore = storeFilter || (stores.length === 1 ? stores[0].id : "");
+    if (!syncStore) return flash("✗ Pick one store (top right) before syncing", false);
     setBusy(true);
     try {
       const j = await postJSON("/api/shopify-products/sync", { storeId: syncStore });
@@ -1890,9 +1902,10 @@ export default function ShopifyProductsClient({ stores, sellers, canEdit, isAdmi
         {/* v631 · seller: trang chỉ-của-mình, chỉ sửa ảnh + custom options — Sync là việc của admin */}
         {canEdit && isAdmin && (
           <span style={{ display: "inline-flex", gap: 8, alignItems: "center" }}>
-            <select value={syncStore} onChange={(e) => setSyncStore(e.target.value)} style={{ ...ctl, maxWidth: 170 }}>
+            <select value={storeFilter} onChange={(e) => setStoreFilter(e.target.value)} title="Store shown in the list and used by Sync" style={{ ...ctl, maxWidth: 170 }}>
               {stores.length === 0 && <option value="">No Shopify store</option>}
               {stores.map((s) => <option key={s.id} value={s.id}>{s.name}</option>)}
+              {stores.length > 1 && <option value="">All stores</option>}
             </select>
             <button disabled={busy} onClick={doSync} style={{ ...pill(SHOP_GREEN, "#fff"), opacity: busy ? .6 : 1 }}>⟳ Sync from Shopify</button>
           </span>
@@ -1915,9 +1928,12 @@ export default function ShopifyProductsClient({ stores, sellers, canEdit, isAdmi
             </select>
           )}
           {isAdmin && (<>
+          {/* v749 · nhiều store: đã có ô chọn store ở góc trên (cùng state) → ẩn ô trùng ở đây */}
+          {!storeCtx && (
           <select value={storeFilter} onChange={(e) => setStoreFilter(e.target.value)} title="Store" style={fsel(!!storeFilter)}>
             <option value="">All stores</option>{storesForFilter.map((s) => <option key={s.id} value={s.id}>{s.name}</option>)}
           </select>
+          )}
           <select value={typeFilter} onChange={(e) => setTypeFilter(e.target.value)} title="Product type" style={fsel(!!typeFilter)}>
             <option value="">All types</option><option value="__none__">— No product type —</option>{typeOptions.map((t) => <option key={t} value={t}>{t}</option>)}
           </select>

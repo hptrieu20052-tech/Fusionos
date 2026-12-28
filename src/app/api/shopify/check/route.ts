@@ -41,10 +41,12 @@ export async function POST(req: NextRequest) {
     });
   } catch (e) {
     const msg = String((e as Error)?.message ?? e);
-    // Gợi ý lỗi hay gặp: 404 = sai shopDomain; 401 = sai secret / thiếu scope
+    // v749 · Lỗi lúc XIN TOKEN đã được lib giải thích đúng nguyên nhân ("Shopify token HTTP …") → không gắn thêm
+    // gợi ý (trước đây mọi 401/403 đều bị gán "Sai Client Secret…", kể cả khi sai domain hay bị chống bot chặn).
+    // Chỉ gợi ý cho lỗi của chính lệnh shop.json ("Shopify HTTP …").
     let hint = "";
-    if (msg.includes("404")) hint = " — Shop domain sai. Dùng dạng xxx.myshopify.com (không phải talewix.com).";
-    else if (msg.includes("401") || msg.includes("403")) hint = " — Sai Client Secret hoặc version app chưa có scope read_orders.";
-    return NextResponse.json({ ok: false, error: msg.slice(0, 250) + hint }, { status: 200 });
+    if (/^Shopify HTTP 404/.test(msg)) hint = " — Shop domain looks wrong. Use xxx.myshopify.com from Shopify → Settings → Domains.";
+    else if (/^Shopify HTTP (401|403)/.test(msg)) hint = " — The app is missing an access scope, or its new version is not approved in the store admin yet.";
+    return NextResponse.json({ ok: false, error: msg.replace(/<[^>]*>/g, " ").replace(/\s+/g, " ").slice(0, 320) + hint }, { status: 200 });
   }
 }

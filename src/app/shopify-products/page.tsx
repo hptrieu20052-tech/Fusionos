@@ -1,7 +1,7 @@
 import { getSession } from "@/lib/auth";
 import { levelOf } from "@/lib/rbac";
 import { db, schema } from "@/lib/db";
-import { and, asc, eq, inArray } from "drizzle-orm";
+import { and, asc, eq, inArray, ne } from "drizzle-orm";
 import { storeOwnerScopeIds } from "@/lib/scope";
 import ShopifyProductsClient from "./products-client";
 
@@ -14,10 +14,10 @@ export default async function ShopifyProductsPage() {
   if (lvl < 1) return <div className="panel empty">You don&apos;t have permission to view Products.</div>;
 
   // CHỈ store SHOPIFY; seller chỉ thấy store của mình.
+  // v749 · bỏ store đã xoá mềm (status='deleted') — trước đây vẫn lọt vào ô chọn store nên 1 tên hiện 2 lần.
   const scopeIds = await storeOwnerScopeIds(session);
-  const where = scopeIds
-    ? and(eq(schema.stores.marketplace, "shopify"), inArray(schema.stores.sellerId, scopeIds))
-    : eq(schema.stores.marketplace, "shopify");
+  const live = and(eq(schema.stores.marketplace, "shopify"), ne(schema.stores.status, "deleted" as never));
+  const where = scopeIds ? and(live, inArray(schema.stores.sellerId, scopeIds)) : live;
   const stores = await db.select({
     id: schema.stores.id, name: schema.stores.name,
     sellerId: schema.stores.sellerId, sellerName: schema.users.fullName,

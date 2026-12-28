@@ -348,14 +348,22 @@ function EditStoreModal({ store, sellers, isSeller, close, reload, flash }: { st
   const [shSaved, setShSaved] = useState(store.shopify?.hasApp ?? false);
   const [shCheck, setShCheck] = useState<{ ok: boolean; text: string } | null>(null);
   const [kitOpen, setKitOpen] = useState(false); // v748 · Store template (launch checklist + policy/trang/menu)
-  const saveShopify = async () => {
-    if (!shDomain.trim() || !shClientId.trim() || (!shSecret.trim() && !store.shopify?.hasApp)) {
-      flash("✗ Enter Shop domain + Client ID + Client Secret"); return;
+  // v749 · shDirty = 3 ô app vừa bị sửa mà CHƯA bấm Save app → nút "Save store" sẽ lưu hộ (trước đây mất trắng).
+  const [shDirty, setShDirty] = useState(false);
+  // Trả true khi đã lưu. quiet = gọi từ "Save store": không hiện thông báo thành công riêng.
+  const saveShopify = async (quiet?: boolean): Promise<boolean> => {
+    if (!shDomain.trim() || !shClientId.trim() || (!shSecret.trim() && !(store.shopify?.hasApp || shSaved))) {
+      flash("✗ Enter Shop domain + Client ID + Client Secret"); return false;
     }
     setShBusy(true);
     const j = await fetch("/api/shopify/config", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ storeId: store.id, shopDomain: shDomain.trim(), clientId: shClientId.trim(), clientSecret: shSecret.trim() }) }).then((r) => r.json()).catch(() => ({ ok: false, error: "network" }));
     setShBusy(false);
-    if (j.ok) { flash("✓ Shopify app saved — now Check connection"); setShSaved(true); setShSecret(""); reload(); } else flash("✗ " + (j.error ?? "Error"));
+    if (!j.ok) { flash("✗ " + (j.error ?? "Error")); return false; }
+    // Server trả domain đã chuẩn hoá (link admin → xxx.myshopify.com) → hiện đúng thứ vừa lưu.
+    if (typeof j.shopDomain === "string" && j.shopDomain) setShDomain(j.shopDomain);
+    setShSaved(true); setShSecret(""); setShDirty(false); setShCheck(null);
+    if (!quiet) { flash("✓ Shopify app saved — now Check connection"); reload(); }
+    return true;
   };
   const checkShopify = async () => {
     setShBusy(true); setShCheck(null);
@@ -466,6 +474,11 @@ function EditStoreModal({ store, sellers, isSeller, close, reload, flash }: { st
 
   const save = async () => {
     setBusy(true);
+    // v749 · Đã gõ Shop domain / Client ID / Secret mà chưa bấm "Save app" → lưu luôn ở đây.
+    // Lưu app hỏng thì DỪNG, giữ cửa sổ mở để sửa (không đóng rồi mất dữ liệu vừa gõ).
+    if (store.marketplace === "shopify" && shDirty && (shDomain.trim() || shClientId.trim() || shSecret.trim())) {
+      if (!(await saveShopify(true))) { setBusy(false); return; }
+    }
     const body: Record<string, unknown> = { ...f };
     if (canShare) body.memberIds = members;   // v458
     if (Object.keys(cred).length) body.credentials = cred;
@@ -654,12 +667,12 @@ function EditStoreModal({ store, sellers, isSeller, close, reload, flash }: { st
           <div style={{ fontSize: 11.5, color: "var(--muted)", margin: "4px 0 10px" }}>
             In the Shopify Dev Dashboard, release a version with scopes <b>read_orders, write_fulfillments, read_fulfillments, write/read_assigned_fulfillment_orders</b>, then copy Client ID + Client Secret from <b>Settings</b> and paste them here.
           </div>
-          <L label="Shop domain (xxx.myshopify.com — NOT your custom domain)">
-            <input value={shDomain} onChange={(e) => setShDomain(e.target.value)} placeholder="talewix-xxxx.myshopify.com" style={inp} autoComplete="off" data-lpignore="true" data-1p-ignore />
+          <L label="Shop domain (xxx.myshopify.com, or paste the store's admin link — NOT your custom domain)">
+            <input value={shDomain} onChange={(e) => { setShDomain(e.target.value); setShDirty(true); }} placeholder="xxxx.myshopify.com  or  https://admin.shopify.com/store/xxxx" style={inp} autoComplete="off" data-lpignore="true" data-1p-ignore />
           </L>
           <div className="m-stack-sm" style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 10 }}>
-            <L label="Client ID"><input value={shClientId} onChange={(e) => setShClientId(e.target.value)} placeholder="e.g. 85e245a2fbdd…" style={inp} autoComplete="off" data-lpignore="true" data-1p-ignore /></L>
-            <L label="Client Secret"><input type="password" value={shSecret} onChange={(e) => setShSecret(e.target.value)} placeholder={store.shopify?.hasApp ? "••• (saved, leave blank to keep)" : "shpss_…"} style={inp} autoComplete="new-password" data-lpignore="true" data-1p-ignore data-form-type="other" /></L>
+            <L label="Client ID"><input value={shClientId} onChange={(e) => { setShClientId(e.target.value); setShDirty(true); }} placeholder="e.g. 85e245a2fbdd…" style={inp} autoComplete="off" data-lpignore="true" data-1p-ignore /></L>
+            <L label="Client Secret"><input type="password" value={shSecret} onChange={(e) => { setShSecret(e.target.value); setShDirty(true); }} placeholder={(store.shopify?.hasApp || shSaved) ? "••• (saved, leave blank to keep)" : "shpss_…"} style={inp} autoComplete="new-password" data-lpignore="true" data-1p-ignore data-form-type="other" /></L>
           </div>
           {shCheck && (
             <div style={{ fontSize: 12, padding: "7px 11px", borderRadius: 9, margin: "2px 0 8px", background: shCheck.ok ? "var(--green-soft)" : "var(--red-soft)", color: shCheck.ok ? "#2E7D46" : "var(--red)", fontWeight: 600 }}>
@@ -667,11 +680,13 @@ function EditStoreModal({ store, sellers, isSeller, close, reload, flash }: { st
             </div>
           )}
           <div style={{ display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap", marginTop: 8 }}>
-            <button onClick={saveShopify} disabled={shBusy} style={{ ...btnGhost, fontSize: 12.5 }}>Save app</button>
+            <button onClick={() => { saveShopify(); }} disabled={shBusy} style={{ ...btnGhost, fontSize: 12.5 }}>Save app</button>
             <button onClick={checkShopify} disabled={shBusy || !(store.shopify?.hasApp || shSaved)} style={{ background: "var(--blue)", color: "#fff", border: 0, borderRadius: 10, padding: "8px 14px", fontWeight: 800, fontSize: 12.5, cursor: (store.shopify?.hasApp || shSaved) ? "pointer" : "default", opacity: (store.shopify?.hasApp || shSaved) ? 1 : 0.5 }}>Check connection</button>
             <button onClick={registerShopifyHooks} disabled={shBusy || !(store.shopify?.hasApp || shSaved)} style={{ background: "#2E7D46", color: "#fff", border: 0, borderRadius: 10, padding: "8px 14px", fontWeight: 800, fontSize: 12.5, cursor: (store.shopify?.hasApp || shSaved) ? "pointer" : "default", opacity: (store.shopify?.hasApp || shSaved) ? 1 : 0.5 }}>Register webhooks</button>
             <span style={{ marginLeft: "auto", fontSize: 11.5, fontWeight: 700 }}>
-              {store.shopify?.hasApp
+              {shDirty
+                ? <span style={{ color: "#8A5A00" }}>Not saved yet</span>
+                : (store.shopify?.hasApp || shSaved)
                 ? <span style={{ color: "#2E7D46" }}><IconKey width={11} height={11} style={{ verticalAlign: "-1px" }} /> App saved</span>
                 : <span style={{ color: "var(--muted)" }}>Not configured</span>}
             </span>

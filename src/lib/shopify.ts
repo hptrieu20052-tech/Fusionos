@@ -14,8 +14,24 @@ import type { InOrder, InItem } from "@/lib/ingest-etsy";
 export type ShopifyCred = { shopDomain?: string; adminToken?: string; clientId?: string; clientSecret?: string; webhookSecret?: string };
 const API_VER = "2024-10";
 
+/**
+ * v749 · Chuẩn hoá thứ người dùng dán vào ô "Shop domain" về đúng host API `xxx.myshopify.com`:
+ *  - link admin kiểu mới  https://admin.shopify.com/store/<handle>[/...]  →  <handle>.myshopify.com
+ *  - có https://, có đường dẫn phía sau, chữ hoa                           →  bỏ hết
+ *  - chỉ gõ handle (không có dấu chấm)                                      →  <handle>.myshopify.com
+ * Domain riêng (talewix.com) giữ nguyên để nơi gọi tự báo lỗi cho rõ.
+ */
+export function normalizeShopDomain(raw: unknown): string {
+  const s = String(raw ?? "").trim().toLowerCase().replace(/^https?:\/\//, "").replace(/[?#].*$/, "");
+  const m = /^admin\.shopify\.com\/store\/([a-z0-9][a-z0-9-]*)/.exec(s);
+  if (m) return `${m[1]}.myshopify.com`;
+  const host = s.replace(/\/.*$/, "");
+  if (host && /^[a-z0-9][a-z0-9-]*$/.test(host)) return `${host}.myshopify.com`;
+  return host;
+}
+// Dùng normalizeShopDomain ngay cả khi ĐỌC: store lỡ lưu link admin vẫn gọi API + khớp webhook đúng.
 export function shopHost(cred: ShopifyCred): string {
-  return String(cred.shopDomain ?? "").trim().replace(/^https?:\/\//, "").replace(/\/+$/, "");
+  return normalizeShopDomain(cred.shopDomain);
 }
 // Secret dùng verify HMAC: ưu tiên webhookSecret, else clientSecret (app Dev Dashboard).
 export function webhookSecretOf(cred: ShopifyCred): string {
@@ -31,19 +47,66 @@ async function getAccessToken(cred: ShopifyCred): Promise<string> {
   if (!host || !id || !secret) throw new Error("Shopify store chưa cấu hình shopDomain + clientId + clientSecret (hoặc adminToken)");
   const hit = tokenCache.get(host);
   if (hit && hit.exp - 120_000 > Date.now()) return hit.token;
-  const res = await fetch(`https://${host}/admin/oauth/access_token`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json", Accept: "application/json" },
-    body: JSON.stringify({ client_id: id, client_secret: secret, grant_type: "client_credentials" }),
-    signal: AbortSignal.timeout(15000),
-  });
-  const text = await res.text();
-  if (!res.ok) throw new Error(`Shopify token HTTP ${res.status}: ${text.slice(0, 200)}`);
+  // v749 · Lần 1 GIỮ NGUYÊN cách cũ (JSON) — đang chạy tốt với store hiện có, không đổi gì cho họ.
+  // Hỏng thì thử lại 1 lần theo ĐÚNG định dạng tài liệu Shopify (form-urlencoded) + User-Agent rõ ràng.
+  // Lý do: store mới từng bị lớp chống bot của Shopify trả 403 HTML "Verifying your connection…".
+  const url = `https://${host}/admin/oauth/access_token`;
+  const ua = "FusionOS/1.0 (+https://os.fusiondn.com)";
+  const ask = async (form: boolean): Promise<{ ok: boolean; status: number; text: string; reqId: string }> => {
+    const r = await fetch(url, {
+      method: "POST",
+      headers: form
+        ? { "Content-Type": "application/x-www-form-urlencoded", Accept: "application/json", "User-Agent": ua }
+        : { "Content-Type": "application/json", Accept: "application/json" },
+      body: form
+        ? `grant_type=client_credentials&client_id=${encodeURIComponent(id)}&client_secret=${encodeURIComponent(secret)}`
+        : JSON.stringify({ client_id: id, client_secret: secret, grant_type: "client_credentials" }),
+      signal: AbortSignal.timeout(15000),
+    });
+    // x-request-id: mã Shopify dùng để tra 1 yêu cầu cụ thể — support của họ luôn hỏi mã này.
+    return { ok: r.ok, status: r.status, text: await r.text(), reqId: String(r.headers.get("x-request-id") ?? "") };
+  };
+  let res = await ask(false);
+  // Shopify đã trả lời rõ là lỗi OAuth (sai khoá, chưa cài app, khác tổ chức) → thử lại cũng vô ích.
+  // (invalid_request KHÔNG tính: có thể do định dạng body → vẫn thử lại bằng form.)
+  const definite = /shop_not_permitted|app_not_installed|application_cannot_be_found|invalid_client/i;
+  if (!res.ok && !definite.test(res.text)) {
+    const first = res;
+    if (isShopifyBotChallenge(first.status, first.text)) await new Promise((done) => setTimeout(done, 1200));
+    const second = await ask(true).catch(() => first);
+    // Báo lỗi của lần nào NÓI RÕ HƠN: lỗi OAuth thật thắng trang chống bot.
+    res = second.ok || !isShopifyBotChallenge(second.status, second.text) ? second : first;
+  }
+  const text = res.text;
+  if (!res.ok) throw new Error(explainShopifyTokenError(res.status, text, host, res.reqId));
   let d: { access_token?: string; expires_in?: number };
   try { d = JSON.parse(text); } catch { throw new Error("Shopify token: phản hồi không phải JSON"); }
   if (!d.access_token) throw new Error("Shopify token: không có access_token");
   tokenCache.set(host, { token: d.access_token, exp: Date.now() + (Number(d.expires_in) || 86399) * 1000 });
   return d.access_token;
+}
+
+// v749 · Trang HTML chống bot của Shopify ("Verifying your connection…" / "Your connection needs to be
+// verified before you can proceed") — bị chặn TRƯỚC khi tới API, không liên quan Client Secret hay scope.
+export function isShopifyBotChallenge(status: number, text: string): boolean {
+  return (status === 403 || status === 429) && /^\s*</.test(text) && /verif|challenge|captcha/i.test(text);
+}
+
+/**
+ * v749 · Đổi phản hồi lỗi của endpoint xin token thành 1 câu nói đúng nguyên nhân + việc cần làm.
+ * Luôn mở đầu "Shopify token HTTP <mã>" (giữ tiền tố cũ) và KHÔNG bao giờ dán nguyên trang HTML.
+ */
+export function explainShopifyTokenError(status: number, text: string, host: string, reqId?: string): string {
+  const head = `Shopify token HTTP ${status}: `;
+  const rid = reqId ? ` (Shopify request id ${reqId.slice(0, 60)})` : "";
+  if (/shop_not_permitted/i.test(text)) return head + "the app and this store are not in the same Shopify organization (shop_not_permitted). Create the app from this store's own Dev Dashboard.";
+  if (/app_not_installed/i.test(text)) return head + "the app is not installed on this store yet (app_not_installed). Dev Dashboard → the app → Install app.";
+  if (/application_cannot_be_found/i.test(text)) return head + "Client ID not found (application_cannot_be_found). Copy it from the app's Settings → Credentials, not the number in the URL.";
+  if (isShopifyBotChallenge(status, text)) return head + "Shopify's bot protection stopped the request before it reached the API (\"Verifying your connection\"). This is not a wrong secret or a missing scope. Wait a few minutes, then try once." + rid;
+  if (status === 404) return head + `store ${host} was not found. Use the .myshopify.com domain from Shopify → Settings → Domains.`;
+  if (/invalid_client|invalid_request/i.test(text) || status === 401) return head + "Shopify rejected the Client ID / Client Secret. Paste both again from the app's Settings → Credentials.";
+  const plain = text.replace(/<style[\s\S]*?<\/style>|<script[\s\S]*?<\/script>/gi, " ").replace(/<[^>]*>/g, " ").replace(/\s+/g, " ").trim();
+  return head + (plain.slice(0, 180) || "empty response") + rid;
 }
 
 // Scope THỰC TẾ mà token đang cầm (khác với scope KHAI BÁO trong app config). Shopify:

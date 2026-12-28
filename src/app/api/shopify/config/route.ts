@@ -3,6 +3,7 @@ import { db, schema } from "@/lib/db";
 import { eq } from "drizzle-orm";
 import { getSession } from "@/lib/auth";
 import { levelOf } from "@/lib/rbac";
+import { normalizeShopDomain } from "@/lib/shopify";
 
 export const dynamic = "force-dynamic";
 
@@ -29,8 +30,12 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({ ok: false, error: "forbidden" }, { status: 403 });
   }
 
-  // Chuẩn hoá shopDomain: bỏ https:// và dấu / cuối; nếu người dùng nhập nhầm custom domain (talewix.com) vẫn lưu, Check sẽ báo.
-  const shopDomain = String(b?.shopDomain ?? "").trim().replace(/^https?:\/\//, "").replace(/\/+$/, "").toLowerCase();
+  // v749 · Chuẩn hoá shopDomain: nhận cả link admin (admin.shopify.com/store/xxx) lẫn handle trần → xxx.myshopify.com.
+  // Domain riêng (talewix.com) thì TỪ CHỐI ngay: Admin API + webhook chỉ khớp theo domain .myshopify.com.
+  const shopDomain = normalizeShopDomain(b?.shopDomain);
+  if (shopDomain && !/^[a-z0-9][a-z0-9-]*\.myshopify\.com$/.test(shopDomain)) {
+    return NextResponse.json({ ok: false, error: `"${shopDomain}" is not a .myshopify.com domain. Paste the store's admin link (admin.shopify.com/store/…) or the xxx.myshopify.com domain from Shopify → Settings → Domains.` }, { status: 400 });
+  }
   const clientId = String(b?.clientId ?? "").trim();
   const clientSecret = String(b?.clientSecret ?? "").trim();
 
@@ -44,5 +49,6 @@ export async function POST(req: NextRequest) {
     .set({ apiCredentials: merged, connectMethod: "api" })
     .where(eq(schema.stores.id, storeId));
 
-  return NextResponse.json({ ok: true });
+  // Trả domain đã chuẩn hoá để ô nhập hiện đúng thứ vừa lưu.
+  return NextResponse.json({ ok: true, shopDomain: merged.shopDomain ?? "" });
 }

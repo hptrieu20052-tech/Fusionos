@@ -53,7 +53,13 @@ export async function POST(req: NextRequest) {
       }
       out.push({ store: store.name, ok: true, address, topics: done });
     } catch (e) {
-      out.push({ store: store.name, ok: false, error: String((e as Error)?.message ?? e).slice(0, 200) });
+      const raw = String((e as Error)?.message ?? e);
+      // v749 · App tạo từ 10-12-2026 phải xin "Protected customer data" mới đăng ký được webhook đơn hàng.
+      // Shopify trả 403 kèm 1 link dài → đổi thành đúng việc cần làm.
+      const msg = /protected customer data/i.test(raw)
+        ? "Shopify refused the orders webhook because the app has no Protected customer data access. In the Dev Dashboard open the app → Settings → Access requests → Protected customer data access → Manage → select Name and Address → Request access, then press Register webhooks again."
+        : raw.slice(0, 200);
+      out.push({ store: store.name, ok: false, error: msg });
     }
   }
   return NextResponse.json({ ok: out.every((r) => r.ok), address, results: out });
