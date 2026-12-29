@@ -96,13 +96,52 @@ export function isOwnRawDraft(row: { gid?: string | null; createdBy?: string | n
 // và COPY LISTING: nhân một listing đã có thành bản nháp mới. Hàm THUẦN — test được.
 // ---------------------------------------------------------------------------
 
-/** "12.5" / "$12,50" / 12.5 → "12.50". Không đọc được / âm → "0.00". Tối đa 999999.99. */
-export function cleanPrice(v: unknown): string {
+/** "12.5" / "$12,50" / 12.5 → "12.50". Không đọc được / âm / quá 999999.99 → null. */
+export function parsePrice(v: unknown): string | null {
   const s = String(v ?? "").trim().replace(/[$\s]/g, "").replace(/,(\d{1,2})$/, ".$1").replace(/,/g, "");
-  if (!/^\d+(\.\d+)?$/.test(s)) return "0.00";
+  if (!/^\d+(\.\d+)?$/.test(s)) return null;
   const n = Math.round(parseFloat(s) * 100) / 100;
-  if (!(n >= 0) || n > 999999.99) return "0.00";
+  if (!(n >= 0) || n > 999999.99) return null;
   return n.toFixed(2);
+}
+
+/** Như parsePrice nhưng không đọc được thì trả "0.00". */
+export function cleanPrice(v: unknown): string {
+  return parsePrice(v) ?? "0.00";
+}
+
+/**
+ * v762 · GIÁ THEO MỘT OPTION (vd theo Size: 2XL đắt hơn các size còn lại). Variant nào có giá trị của option đó nằm trong
+ * bảng giá thì lấy giá ấy; còn lại giữ giá đang có (giá chung). Tên option và giá trị so không phân biệt hoa thường.
+ * Ô để trống, không đọc được hoặc bằng 0 thì bỏ qua — không bao giờ đặt một variant về $0 từ bảng này.
+ * Trả về mảng MỚI (không sửa mảng vào) + số variant đã đổi giá.
+ */
+export function applyOptionPrices<T extends { selectedOptions?: { name?: string; value?: string }[]; price?: string }>(
+  variants: T[], optionName: unknown, prices: unknown,
+): { variants: T[]; applied: number } {
+  const want = String(optionName ?? "").replace(/\s+/g, " ").trim().toLowerCase();
+  const raw = (prices && typeof prices === "object" && !Array.isArray(prices) ? prices : {}) as Record<string, unknown>;
+  const table: Record<string, string> = {};
+  for (const k of Object.keys(raw)) {
+    const pr = parsePrice(raw[k]);
+    const key2 = k.replace(/\s+/g, " ").trim().toLowerCase();
+    if (key2 && pr && pr !== "0.00") table[key2] = pr;
+  }
+  if (!want || !Object.keys(table).length) return { variants, applied: 0 };
+  let applied = 0;
+  const out = variants.map((v) => {
+    const so = Array.isArray(v?.selectedOptions) ? v.selectedOptions : [];
+    let val = "";
+    for (let i = 0; i < so.length; i++) if (String(so[i]?.name ?? "").trim().toLowerCase() === want) { val = String(so[i]?.value ?? "").replace(/\s+/g, " ").trim().toLowerCase(); break; }
+    const pr = val ? table[val] : undefined;
+    if (!pr) return v;
+    const next = {} as T;
+    for (const k of Object.keys(v) as (keyof T)[]) next[k] = v[k];
+    (next as { price?: string }).price = pr;
+    applied++;
+    return next;
+  });
+  return { variants: out, applied };
 }
 
 /**

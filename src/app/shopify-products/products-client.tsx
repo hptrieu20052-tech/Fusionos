@@ -6,6 +6,7 @@ import ThumbZoom from "@/components/thumb-zoom";
 // v142: editor Custom options dùng chung với Edit listing và màn Etsy — 1 bản duy nhất.
 import CustomOptions, { NEW_PQ, pqProblem, pqSummary, toPQ, type PQ } from "@/components/custom-options";
 import { Pager } from "@/components/pager";
+import { IconCopy, IconEyeOpen, IconLink } from "@/components/icons";
 
 type Store = { id: string; name: string; sellerId: string | null; sellerName: string | null };
 type Seller = { id: string; name: string };
@@ -73,6 +74,8 @@ const kitChip = (on: boolean): React.CSSProperties => ({
 });
 const lab: React.CSSProperties = { display: "block", fontSize: 12, fontWeight: 700, color: "var(--muted)", marginBottom: 6 };
 const linkBtn = (c: string): React.CSSProperties => ({ border: "none", background: "none", padding: 0, cursor: "pointer", color: c, fontWeight: 700, fontSize: 12.5 });
+// v762 · nút icon vuông trong cột Actions (xem trên store / copy link / copy listing)
+const rowIcon: React.CSSProperties = { display: "inline-flex", alignItems: "center", justifyContent: "center", width: 22, height: 22, borderRadius: 6, border: "1px solid var(--line)", background: "#fff", cursor: "pointer", padding: 0, textDecoration: "none", boxSizing: "border-box" };
 const money = (n: number | null) => n == null ? "—" : "$" + n.toFixed(2);
 const SHOP_GREEN = "#5E8E3E";
 // Control nhỏ dùng cho thanh filter/action — nhỏ hơn ctl để cả hàng nằm gọn 1 dòng.
@@ -259,7 +262,8 @@ export default function ShopifyProductsClient({ stores, sellers, canEdit, isAdmi
   // v756 · New product: tạo bản nháp TỪ ĐẦU ngay tại đây (không qua Etsy / Woo). templateId: "" = chưa chọn,
   // "none" = không dùng template, còn lại = id template của store đang chọn.
   // v761 · template là TUỲ CHỌN (mặc định "none"): giá + options + product type gõ ngay trong hộp, như Add product của Shopify.
-  const [newP, setNewP] = useState<{ storeId: string; templateId: string; title: string; description: string; tags: string; price: string; productType: string; opts: { name: string; values: string }[] } | null>(null);
+  // v762 · priceBy = option quyết định giá (vd "Size"), priceMap = giá riêng theo từng giá trị (khoá viết thường); trống = dùng Price chung.
+  const [newP, setNewP] = useState<{ storeId: string; templateId: string; title: string; description: string; tags: string; price: string; productType: string; opts: { name: string; values: string }[]; priceBy: string; priceMap: Record<string, string> } | null>(null);
   // v761 · Copy listing: nhân một listing thành bản nháp mới (cùng store hoặc store khác mình có quyền).
   const [copyP, setCopyP] = useState<{ id: string; srcTitle: string; srcStoreId: string; title: string; storeId: string; images: boolean } | null>(null);
   const [newTpls, setNewTpls] = useState<{ id: string; name: string }[]>([]);
@@ -719,7 +723,7 @@ export default function ShopifyProductsClient({ stores, sellers, canEdit, isAdmi
   const openNew = () => {
     if (!stores.length) return flash("✗ No Shopify store available to you", false);
     const sid = (storeFilter && stores.some((st) => st.id === storeFilter)) ? storeFilter : stores[0].id;
-    setNewP({ storeId: sid, templateId: "none", title: "", description: "", tags: "", price: "", productType: "", opts: [{ name: "", values: "" }] });
+    setNewP({ storeId: sid, templateId: "none", title: "", description: "", tags: "", price: "", productType: "", opts: [{ name: "", values: "" }], priceBy: "", priceMap: {} });
     loadNewTpls(sid);
   };
   // v761 · các dòng option đã gõ đủ tên + giá trị, và số variant chúng tạo ra (server chặn > 100).
@@ -729,6 +733,10 @@ export default function ShopifyProductsClient({ stores, sellers, canEdit, isAdmi
     return { name: o.name.replace(/\s+/g, " ").trim(), values };
   }).filter((o) => o.name && o.values.length);
   const newVariantCount = newOptRows.reduce((n, o) => n * o.values.length, 1);
+  // v762 · option đang dùng để đặt giá riêng (đổi tên / xoá option đó thì tự về "một giá cho tất cả").
+  const newPriceRow = (newP && newP.priceBy ? newOptRows.filter((o) => o.name.toLowerCase() === newP.priceBy.toLowerCase())[0] : undefined) ?? null;
+  const newPrices: Record<string, string> = {};
+  if (newP && newPriceRow) for (let i = 0; i < newPriceRow.values.length; i++) { const pv = (newP.priceMap[newPriceRow.values[i].toLowerCase()] ?? "").trim(); if (pv) newPrices[newPriceRow.values[i]] = pv; }
   const createProduct = async () => {
     if (!newP) return;
     const title = newP.title.replace(/\s+/g, " ").trim();
@@ -741,6 +749,7 @@ export default function ShopifyProductsClient({ stores, sellers, canEdit, isAdmi
         storeId: newP.storeId, title, templateId: noTpl ? "" : newP.templateId,
         description: newP.description, tags: newP.tags,
         ...(noTpl ? { price: newP.price, options: newOptRows, productType: newP.productType } : {}),
+        ...(noTpl && newPriceRow && Object.keys(newPrices).length ? { priceBy: newPriceRow.name, prices: newPrices } : {}),
       });
       if (j.ok && j.id) {
         setNewP(null);
@@ -2275,7 +2284,7 @@ export default function ShopifyProductsClient({ stores, sellers, canEdit, isAdmi
               <th onClick={() => { setSortEtsy((v) => !v); setSortOrders(false); }} title="Orders of the ORIGINAL Etsy listing (reference, matched by title) · click to sort high → low" style={{ padding: "10px 8px", textAlign: "right", width: 56, cursor: "pointer", userSelect: "none", color: sortEtsy ? "#B45309" : "#C77B3B" }}>Etsy{sortEtsy ? " ↓" : " ⇅"}</th>
               <th style={{ padding: "10px 8px", textAlign: "right", width: 84 }}>Price</th>
               <th style={{ padding: "10px 8px", textAlign: "center", width: 70 }}>Status</th>
-              <th style={{ padding: "10px 12px", textAlign: "right", width: 84 }}>Actions</th>
+              <th style={{ padding: "10px 12px", textAlign: "right", width: 100 }}>Actions</th>
             </tr>
           </thead>
           <tbody>
@@ -2420,13 +2429,15 @@ export default function ShopifyProductsClient({ stores, sellers, canEdit, isAdmi
                 {/* v203 · Actions gọn như Shopify admin: 👁 = xem trên storefront · Push (khi có sửa).
                     Edit chuyển sang click title · Etsy chuyển sang click chip nguồn ở cột Store/Seller. */}
                 <td style={{ padding: "8px 12px", textAlign: "right", whiteSpace: "nowrap" }}>
-                  {r.onlineStoreUrl && <a href={r.onlineStoreUrl} target="_blank" rel="noreferrer" title="View on Shopify storefront" style={{ ...linkBtn(SHOP_GREEN), textDecoration: "none", marginRight: 12, fontSize: 17 }}>👁</a>}
-                  {canEdit && r.dirty && <button onClick={() => doPush([r.id])} title="Push edits to Shopify" style={linkBtn("#B7791F")}>Push</button>}
-                  {/* v761 · Copy link (dán vào bài đăng) · Copy listing (nhân thành bản nháp mới) */}
-                  <div style={{ marginTop: 5, display: "flex", flexDirection: "column", alignItems: "flex-end", gap: 3 }}>
-                    {r.onlineStoreUrl && <button onClick={() => copyProductLink(r.onlineStoreUrl as string)} title={`Copy the product link: ${r.onlineStoreUrl}`} style={{ ...linkBtn(SHOP_GREEN), fontSize: 12 }}>Copy link</button>}
-                    {canEdit && <button onClick={() => openCopy(r)} disabled={busy} title="Copy this listing into a new draft — same options, prices and description" style={{ ...linkBtn("#3A5BC7"), fontSize: 12 }}>Copy listing</button>}
-                  </div>
+                  {/* v762 · hành động bằng ICON (rê chuột hiện tên): xem trên store · copy link · copy listing · Push khi có sửa */}
+                  <span style={{ display: "inline-flex", flexDirection: "column", alignItems: "flex-end", gap: 6 }}>
+                    <span style={{ display: "inline-flex", alignItems: "center", gap: 3 }}>
+                      {r.onlineStoreUrl && <a href={r.onlineStoreUrl} target="_blank" rel="noreferrer" title="View on the storefront" aria-label="View on the storefront" style={{ ...rowIcon, color: SHOP_GREEN }}><IconEyeOpen width={14} height={14} /></a>}
+                      {r.onlineStoreUrl && <button onClick={() => copyProductLink(r.onlineStoreUrl as string)} title="Copy product link" aria-label="Copy product link" style={{ ...rowIcon, color: SHOP_GREEN }}><IconLink width={13} height={13} /></button>}
+                      {canEdit && <button onClick={() => openCopy(r)} disabled={busy} title="Copy listing — make a new draft from this one" aria-label="Copy listing" style={{ ...rowIcon, color: "#3A5BC7" }}><IconCopy width={13} height={13} /></button>}
+                    </span>
+                    {canEdit && r.dirty && <button onClick={() => doPush([r.id])} title="Push edits to Shopify" style={linkBtn("#B7791F")}>Push</button>}
+                  </span>
                 </td>
               </tr>
             ))}
@@ -2545,9 +2556,34 @@ export default function ShopifyProductsClient({ stores, sellers, canEdit, isAdmi
                 {newP.opts.length < 3 && <button type="button" disabled={busy} onClick={() => setNewP({ ...newP, opts: newP.opts.concat([{ name: "", values: "" }]) })} style={{ ...ghost, padding: "6px 12px", fontSize: 12.5 }}>+ Add option</button>}
                 {newVariantCount > 100 && <span style={{ fontSize: 12.5, fontWeight: 700, color: "var(--red)" }}>{newVariantCount} variants — the limit is 100 per listing. Remove some values.</span>}
               </div>
+              {/* v762 · GIÁ THEO OPTION: chọn option quyết định giá rồi gõ giá cho từng giá trị; ô trống dùng Price chung. */}
+              {newOptRows.length > 0 && (
+                <div style={{ border: "1px solid var(--line)", borderRadius: 12, padding: "10px 12px", marginBottom: 12, background: "#FAFBFC" }}>
+                  <div style={{ display: "flex", alignItems: "center", gap: 10, flexWrap: "wrap" }}>
+                    <span style={{ fontSize: 12, fontWeight: 700, color: "var(--muted)" }}>Variant prices</span>
+                    <select aria-label="Variant prices" value={newPriceRow ? newPriceRow.name : ""} disabled={busy} onChange={(e) => setNewP({ ...newP, priceBy: e.target.value })} style={{ ...ctl, padding: "6px 10px", fontSize: 13 }}>
+                      <option value="">Same price for every variant</option>
+                      {newOptRows.map((o) => <option key={o.name} value={o.name}>Different price per {o.name}</option>)}
+                    </select>
+                  </div>
+                  {newPriceRow && (<>
+                    <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(118px, 1fr))", gap: 8, marginTop: 10 }}>
+                      {newPriceRow.values.map((val) => (
+                        <div key={val}>
+                          <div title={val} style={{ fontSize: 11.5, fontWeight: 700, color: "var(--ink)", marginBottom: 3, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{val}</div>
+                          <input value={newP.priceMap[val.toLowerCase()] ?? ""} inputMode="decimal" disabled={busy} aria-label={`Price for ${val}`} placeholder={newP.price.trim() || "0.00"}
+                            onChange={(e) => { const m: Record<string, string> = {}; for (const k of Object.keys(newP.priceMap)) m[k] = newP.priceMap[k]; m[val.toLowerCase()] = e.target.value; setNewP({ ...newP, priceMap: m }); }}
+                            style={{ ...ctl, width: "100%", padding: "7px 10px", fontSize: 13 }} />
+                        </div>
+                      ))}
+                    </div>
+                    <div style={{ fontSize: 12, color: "var(--muted)", marginTop: 8, lineHeight: 1.5 }}>An empty box uses the Price above. Single variants can still be changed in the next screen.</div>
+                  </>)}
+                </div>
+              )}
             </>)}
             <label style={lab}>Description (optional)</label>
-            <textarea value={newP.description} disabled={busy} onChange={(e) => setNewP({ ...newP, description: e.target.value })} rows={4} placeholder="Plain text or HTML. Leave empty if the description will be written later." style={{ ...ctl, width: "100%", resize: "vertical", marginBottom: 12 }} />
+            <textarea value={newP.description} disabled={busy} onChange={(e) => setNewP({ ...newP, description: e.target.value })} rows={3} placeholder="Plain text or HTML. Leave empty if the description will be written later." style={{ ...ctl, width: "100%", resize: "vertical", marginBottom: 12 }} />
             <label style={lab}>Tags (optional, comma-separated)</label>
             <input value={newP.tags} disabled={busy} onChange={(e) => setNewP({ ...newP, tags: e.target.value })} placeholder="christmas, family, pajamas" style={{ ...ctl, width: "100%", marginBottom: 12 }} />
             <div style={{ fontSize: 12.5, color: "var(--muted)", lineHeight: 1.55 }}>

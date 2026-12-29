@@ -6,14 +6,14 @@ import { levelOf } from "@/lib/rbac";
 import { storeOwnerScopeIds, sharedStoreIds, adminUserIds, storeInScope } from "@/lib/scope";
 import { titleKey } from "@/lib/title-key";
 import type { Template } from "@/lib/shopify-template";
-import { cleanTags, comboCount, descriptionToHtml, draftFromOptions, draftFromTemplate, parseOptionRows } from "@/lib/shopify-draft";
+import { applyOptionPrices, cleanTags, comboCount, descriptionToHtml, draftFromOptions, draftFromTemplate, parseOptionRows } from "@/lib/shopify-draft";
 
 export const dynamic = "force-dynamic";
 
 const UUID = /^[0-9a-f-]{36}$/i;
 
 /**
- * POST /api/shopify-products/create { storeId, title, templateId?, description?, tags?, price?, options?, productType? }
+ * POST /api/shopify-products/create { storeId, title, templateId?, description?, tags?, price?, options?, productType?, priceBy?, prices? }
  *
  * v756 · Tạo bản nháp Shopify TỪ ĐẦU ngay trong Manage Products · Shopify (sách, lịch, pijama… không có
  * listing Etsy / Woo nguồn). KHÔNG gọi Shopify: chỉ ghi bản nháp local (shopify_product_id = '', DRAFT,
@@ -27,6 +27,8 @@ const UUID = /^[0-9a-f-]{36}$/i;
  *  - v761 · KHÔNG chọn template (mặc định): giá + options (tối đa 3, vd Size: S, M, L) + product type gõ ngay
  *    trong hộp tạo, như trang Add product của Shopify — variants = tổ hợp các option, cùng một giá, tối đa 100.
  *    Có template thì ba ô này bị bỏ qua (theo template).
+ *  - v762 · priceBy + prices: giá THEO MỘT option (vd priceBy "Size", prices { "2XL": "23.99" }) — variant có giá trị
+ *    đó lấy giá riêng, còn lại dùng `price`. Chỉ áp khi không dùng template.
  */
 export async function POST(req: NextRequest) {
   const session = await getSession();
@@ -76,6 +78,8 @@ export async function POST(req: NextRequest) {
   }
   const ownType = String(b?.productType ?? "").replace(/\s+/g, " ").trim().slice(0, 255);
   const built = tpl ? draftFromTemplate(tpl as unknown as Template) : draftFromOptions(optRows, b?.price);
+  // v762 · giá theo một option (Size / Color / …) gõ ngay trong hộp New product.
+  if (!tpl && optRows.length) built.variants = applyOptionPrices(built.variants, b?.priceBy, b?.prices).variants;
   const [row] = await db.insert(schema.shopifyProducts).values({
     storeId,
     shopifyProductId: "",

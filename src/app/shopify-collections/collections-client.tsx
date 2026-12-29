@@ -1,6 +1,7 @@
 "use client";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { useConfirm } from "@/components/confirm-provider";
+import { IconEyeOpen, IconLink, IconPlus, IconTrash } from "@/components/icons";
 
 /**
  * v761 · Manage Collections · Shopify
@@ -21,6 +22,8 @@ const card: React.CSSProperties = { background: "#fff", border: "1px solid var(-
 const btn = (bg: string, fg: string): React.CSSProperties => ({ background: bg, color: fg, border: 0, borderRadius: 10, padding: "9px 16px", fontWeight: 700, fontSize: 13, cursor: "pointer" });
 const ghost: React.CSSProperties = { ...btn("#fff", "var(--ink)"), border: "1px solid var(--line)" };
 const PICK_SHOWN = 300;
+// v762 · nút icon vuông (rê chuột hiện tên): mở trên store / copy link / xoá
+const iconBtn: React.CSSProperties = { display: "inline-flex", alignItems: "center", justifyContent: "center", width: 30, height: 30, borderRadius: 8, border: "1px solid var(--line)", background: "#fff", color: "var(--ink)", cursor: "pointer", padding: 0, textDecoration: "none", boxSizing: "border-box", flexShrink: 0 };
 
 const statusChip = (s: string) => {
   const m: Record<string, [string, string]> = { ACTIVE: ["#E7F6EC", "#217A3B"], DRAFT: ["#FFF4E5", "#9A6400"], ARCHIVED: ["#EEF0F4", "#5A6474"] };
@@ -221,9 +224,9 @@ export default function ShopifyCollectionsClient({ stores }: { stores: Store[] }
                           {c.kind === "manual" ? "Manual" : "Automated"}{c.products != null ? ` · ${c.products} product${c.products === 1 ? "" : "s"}` : ""}{c.published === false ? " · not on Online Store" : ""}
                         </div>
                       </div>
-                      {c.url && <button onClick={(e) => { e.stopPropagation(); copyLink(c.url as string, "Collection"); }} title={`Copy link: ${c.url}`} aria-label={`Copy link of ${c.title}`} style={{ border: "1px solid var(--line)", background: "#fff", color: "var(--ink)", borderRadius: 8, cursor: "pointer", fontSize: 11.5, fontWeight: 700, padding: "3px 8px", whiteSpace: "nowrap" }}>Copy link</button>}
+                      {c.url && <button onClick={(e) => { e.stopPropagation(); copyLink(c.url as string, "Collection"); }} title="Copy collection link" aria-label={`Copy link of ${c.title}`} style={{ ...iconBtn, width: 28, height: 28, color: SHOP_GREEN }}><IconLink width={14} height={14} /></button>}
                       {canDelete && (
-                        <button onClick={(e) => { e.stopPropagation(); deleteCol(c); }} disabled={busy} title="Delete this collection on Shopify" aria-label={`Delete ${c.title}`} style={{ border: 0, background: "none", color: "var(--red)", cursor: "pointer", fontSize: 14, padding: 4 }}>✕</button>
+                        <button onClick={(e) => { e.stopPropagation(); deleteCol(c); }} disabled={busy} title="Delete this collection on Shopify" aria-label={`Delete ${c.title}`} style={{ ...iconBtn, width: 28, height: 28, color: "var(--red)", borderColor: "#F3C9C9" }}><IconTrash width={14} height={14} /></button>
                       )}
                     </div>
                   ))}
@@ -241,14 +244,18 @@ export default function ShopifyCollectionsClient({ stores }: { stores: Store[] }
                 <div style={{ display: "flex", alignItems: "center", gap: 10, marginBottom: 12, flexWrap: "wrap" }}>
                   <div style={{ fontWeight: 800, fontSize: 16, color: "#14213D" }}>{detail.collection.title} <span style={{ color: "var(--muted)", fontWeight: 600, fontSize: 13 }}>({detail.products.length + detail.hidden}{detail.more ? "+" : ""})</span></div>
                   <span style={{ background: manual ? "#EEF3FF" : "#F1F1F4", color: manual ? "#3A5BC7" : "#5A6474", borderRadius: 999, padding: "3px 11px", fontSize: 11.5, fontWeight: 800 }}>{manual ? "Manual" : "Automated"}</span>
-                  {detail.collection.url && <a href={detail.collection.url} target="_blank" rel="noreferrer" style={{ color: SHOP_GREEN, fontWeight: 700, fontSize: 12.5, textDecoration: "none" }}>Open on store ↗</a>}
-                  {detail.collection.url && <button onClick={() => copyLink(detail.collection.url as string, "Collection")} title={detail.collection.url} style={{ ...ghost, padding: "5px 11px", fontSize: 12.5 }}>Copy link</button>}
-                  <div style={{ marginLeft: "auto" }}>
-                    {canEdit && manual && <button onClick={() => setPick({ sel: {}, q: "" })} disabled={busy} style={{ ...btn(SHOP_GREEN, "#fff"), opacity: busy ? .6 : 1 }}>+ Add products</button>}
-                  </div>
+                  {detail.collection.url && <a href={detail.collection.url} target="_blank" rel="noreferrer" title="Open on the storefront" aria-label="Open collection on the storefront" style={{ ...iconBtn, color: SHOP_GREEN }}><IconEyeOpen width={15} height={15} /></a>}
+                  {detail.collection.url && <button onClick={() => copyLink(detail.collection.url as string, "Collection")} title="Copy collection link" aria-label="Copy collection link" style={{ ...iconBtn, color: SHOP_GREEN }}><IconLink width={14} height={14} /></button>}
+                  {/* v762 · nút thêm sản phẩm đặt NGAY cạnh tên collection (trước nằm tít mép phải, dễ sót) */}
+                  {canEdit && manual && <button onClick={() => setPick({ sel: {}, q: "" })} disabled={busy} style={{ ...btn(SHOP_GREEN, "#fff"), display: "inline-flex", alignItems: "center", gap: 6, padding: "7px 14px", opacity: busy ? .6 : 1 }}><IconPlus width={14} height={14} />Add products</button>}
                 </div>
                 {!manual && <div style={{ fontSize: 12.5, color: "var(--muted)", background: "#F7F8FA", border: "1px solid var(--line)", borderRadius: 10, padding: "9px 12px", marginBottom: 12, lineHeight: 1.5 }}>Automated collection: Shopify fills it by its conditions, so products cannot be added or removed here. Change the conditions in Shopify admin.</div>}
-                {detail.products.length === 0 && detail.hidden === 0 ? <div style={{ color: "var(--muted)", fontSize: 13, padding: 12 }}>No products in this collection yet{canEdit && manual ? ". Use + Add products." : "."}</div>
+                {detail.products.length === 0 && detail.hidden === 0 ? (
+                    <div style={{ color: "var(--muted)", fontSize: 13, padding: "26px 12px", textAlign: "center", border: "1px dashed var(--line)", borderRadius: 12 }}>
+                      <div>No products in this collection yet.</div>
+                      {canEdit && manual && <button onClick={() => setPick({ sel: {}, q: "" })} disabled={busy} style={{ ...ghost, display: "inline-flex", alignItems: "center", gap: 6, marginTop: 10 }}><IconPlus width={14} height={14} />Add products</button>}
+                    </div>
+                  )
                   : <div style={{ display: "grid", gap: 6 }}>
                       {detail.products.map((it) => (
                         <div key={it.gid} style={{ display: "flex", alignItems: "center", gap: 12, border: "1px solid var(--line)", borderRadius: 10, padding: "8px 12px" }}>
@@ -258,12 +265,13 @@ export default function ShopifyCollectionsClient({ stores }: { stores: Store[] }
                             <div style={{ fontSize: 11.5, color: "var(--muted)" }}>{it.localId ? (it.owner ?? "No owner") : "Not in FUSION yet — run Sync in Manage Products"}</div>
                           </div>
                           {statusChip(it.status)}
-                          {it.url && <a href={it.url} target="_blank" rel="noreferrer" style={{ color: SHOP_GREEN, fontWeight: 700, fontSize: 12.5, textDecoration: "none" }}>Open ↗</a>}
-                          {it.url && <button onClick={() => copyLink(it.url as string, "Product")} title={it.url} style={{ ...ghost, padding: "6px 11px", fontSize: 12.5 }}>Copy link</button>}
-                          {it.canRemove && <button onClick={() => removeProduct(it)} disabled={busy} style={{ ...ghost, color: "var(--red)", borderColor: "#F3C9C9", padding: "6px 12px", fontSize: 12.5 }}>Remove</button>}
+                          {it.url && <a href={it.url} target="_blank" rel="noreferrer" title="Open on the storefront" aria-label={`Open ${it.title} on the storefront`} style={{ ...iconBtn, color: SHOP_GREEN }}><IconEyeOpen width={15} height={15} /></a>}
+                          {it.url && <button onClick={() => copyLink(it.url as string, "Product")} title="Copy product link" aria-label={`Copy link of ${it.title}`} style={{ ...iconBtn, color: SHOP_GREEN }}><IconLink width={14} height={14} /></button>}
+                          {it.canRemove && <button onClick={() => removeProduct(it)} disabled={busy} title="Remove from this collection" aria-label={`Remove ${it.title} from this collection`} style={{ ...iconBtn, color: "var(--red)", borderColor: "#F3C9C9" }}><IconTrash width={14} height={14} /></button>}
                         </div>
                       ))}
                     </div>}
+                {canEdit && manual && detail.products.length > 6 && <button onClick={() => setPick({ sel: {}, q: "" })} disabled={busy} style={{ ...ghost, display: "inline-flex", alignItems: "center", gap: 6, marginTop: 10 }}><IconPlus width={14} height={14} />Add products</button>}
                 {detail.hidden > 0 && <div style={{ fontSize: 12.5, color: "var(--muted)", marginTop: 10 }}>{detail.hidden} more product{detail.hidden === 1 ? "" : "s"} in this collection belong{detail.hidden === 1 ? "s" : ""} to other sellers.</div>}
                 {detail.more && <div style={{ fontSize: 12.5, color: "var(--muted)", marginTop: 10 }}>Showing the first 1,000 products.</div>}
               </>
