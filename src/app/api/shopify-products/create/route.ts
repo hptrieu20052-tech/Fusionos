@@ -6,14 +6,14 @@ import { levelOf } from "@/lib/rbac";
 import { storeOwnerScopeIds, sharedStoreIds, adminUserIds, storeInScope } from "@/lib/scope";
 import { titleKey } from "@/lib/title-key";
 import type { Template } from "@/lib/shopify-template";
-import { blankDraft, cleanTags, descriptionToHtml, draftFromTemplate } from "@/lib/shopify-draft";
+import { cleanTags, comboCount, descriptionToHtml, draftFromOptions, draftFromTemplate, parseOptionRows } from "@/lib/shopify-draft";
 
 export const dynamic = "force-dynamic";
 
 const UUID = /^[0-9a-f-]{36}$/i;
 
 /**
- * POST /api/shopify-products/create { storeId, title, templateId?, description?, tags? }
+ * POST /api/shopify-products/create { storeId, title, templateId?, description?, tags?, price?, options?, productType? }
  *
  * v756 · Tạo bản nháp Shopify TỪ ĐẦU ngay trong Manage Products · Shopify (sách, lịch, pijama… không có
  * listing Etsy / Woo nguồn). KHÔNG gọi Shopify: chỉ ghi bản nháp local (shopify_product_id = '', DRAFT,
@@ -24,6 +24,9 @@ const UUID = /^[0-9a-f-]{36}$/i;
  *  - Template (tuỳ chọn): options + variants + giá + SKU + product type lấy theo template; category,
  *    theme template, collections, kênh bán, custom options của template được áp lúc Push lần đầu.
  *  - Chống trùng mẫu trong store theo titleKey (cùng luật Etsy → Shopify / Woo → Shopify).
+ *  - v761 · KHÔNG chọn template (mặc định): giá + options (tối đa 3, vd Size: S, M, L) + product type gõ ngay
+ *    trong hộp tạo, như trang Add product của Shopify — variants = tổ hợp các option, cùng một giá, tối đa 100.
+ *    Có template thì ba ô này bị bỏ qua (theo template).
  */
 export async function POST(req: NextRequest) {
   const session = await getSession();
@@ -66,14 +69,20 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({ ok: false, error: "A listing with this title already exists on this store" + (dup.handle ? ` ("${dup.handle}")` : "") + ". Not created." }, { status: 409 });
   }
 
-  const built = tpl ? draftFromTemplate(tpl as unknown as Template) : blankDraft();
+  // v761 · không template → giá / options / product type người tạo gõ trong hộp New product.
+  const optRows = tpl ? [] : parseOptionRows(b?.options);
+  if (!tpl && comboCount(optRows) > 100) {
+    return NextResponse.json({ ok: false, error: `These options make ${comboCount(optRows)} variants — FUSION handles up to 100 per listing. Remove some values.` }, { status: 400 });
+  }
+  const ownType = String(b?.productType ?? "").replace(/\s+/g, " ").trim().slice(0, 255);
+  const built = tpl ? draftFromTemplate(tpl as unknown as Template) : draftFromOptions(optRows, b?.price);
   const [row] = await db.insert(schema.shopifyProducts).values({
     storeId,
     shopifyProductId: "",
     title,
     bodyHtml: descriptionToHtml(b?.description),
     vendor: (tpl?.vendor ?? "").trim() || store.name,
-    productType: (tpl?.productType ?? "").trim() || null,
+    productType: (tpl ? (tpl.productType ?? "").trim() : ownType) || null,
     tags: cleanTags(b?.tags),
     status: "DRAFT",
     options: built.options,

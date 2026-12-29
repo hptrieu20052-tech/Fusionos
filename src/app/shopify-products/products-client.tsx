@@ -258,7 +258,10 @@ export default function ShopifyProductsClient({ stores, sellers, canEdit, isAdmi
   const [edit, setEdit] = useState<Detail | null>(null);
   // v756 · New product: tạo bản nháp TỪ ĐẦU ngay tại đây (không qua Etsy / Woo). templateId: "" = chưa chọn,
   // "none" = không dùng template, còn lại = id template của store đang chọn.
-  const [newP, setNewP] = useState<{ storeId: string; templateId: string; title: string; description: string; tags: string } | null>(null);
+  // v761 · template là TUỲ CHỌN (mặc định "none"): giá + options + product type gõ ngay trong hộp, như Add product của Shopify.
+  const [newP, setNewP] = useState<{ storeId: string; templateId: string; title: string; description: string; tags: string; price: string; productType: string; opts: { name: string; values: string }[] } | null>(null);
+  // v761 · Copy listing: nhân một listing thành bản nháp mới (cùng store hoặc store khác mình có quyền).
+  const [copyP, setCopyP] = useState<{ id: string; srcTitle: string; srcStoreId: string; title: string; storeId: string; images: boolean } | null>(null);
   const [newTpls, setNewTpls] = useState<{ id: string; name: string }[]>([]);
   const [newTplsLoading, setNewTplsLoading] = useState(false);
   const [vidCode, setVidCode] = useState(""); // ô dán #Video ID trong Edit modal
@@ -710,27 +713,34 @@ export default function ShopifyProductsClient({ stores, sellers, canEdit, isAdmi
       const j = await fetch(`/api/shopify-templates?storeId=${storeId}`).then((r) => r.json());
       const list = (j.ok && Array.isArray(j.templates) ? j.templates : []).map((t: { id: string; name: string }) => ({ id: String(t.id), name: String(t.name) }));
       setNewTpls(list);
-      // Store chưa có template nào → mặc định "No template" để khỏi kẹt ở ô chọn.
-      if (!list.length) setNewP((d) => (d && d.storeId === storeId ? { ...d, templateId: "none" } : d));
-    } catch { /* offline — vẫn tạo được với No template */ }
+    } catch { /* offline — vẫn tạo được không cần template */ }
     setNewTplsLoading(false);
   };
   const openNew = () => {
     if (!stores.length) return flash("✗ No Shopify store available to you", false);
     const sid = (storeFilter && stores.some((st) => st.id === storeFilter)) ? storeFilter : stores[0].id;
-    setNewP({ storeId: sid, templateId: "", title: "", description: "", tags: "" });
+    setNewP({ storeId: sid, templateId: "none", title: "", description: "", tags: "", price: "", productType: "", opts: [{ name: "", values: "" }] });
     loadNewTpls(sid);
   };
+  // v761 · các dòng option đã gõ đủ tên + giá trị, và số variant chúng tạo ra (server chặn > 100).
+  const newOptRows = (newP ? newP.opts : []).map((o) => {
+    const seen: Record<string, boolean> = {};
+    const values = o.values.split(",").map((v) => v.replace(/\s+/g, " ").trim()).filter((v) => { const k = v.toLowerCase(); if (!v || seen[k]) return false; seen[k] = true; return true; });
+    return { name: o.name.replace(/\s+/g, " ").trim(), values };
+  }).filter((o) => o.name && o.values.length);
+  const newVariantCount = newOptRows.reduce((n, o) => n * o.values.length, 1);
   const createProduct = async () => {
     if (!newP) return;
     const title = newP.title.replace(/\s+/g, " ").trim();
     if (!title) return flash("✗ Title is required", false);
-    if (!newP.templateId) return flash("✗ Pick a template, or choose No template", false);
+    const noTpl = !newP.templateId || newP.templateId === "none";
+    if (noTpl && newVariantCount > 100) return flash(`✗ These options make ${newVariantCount} variants — up to 100 per listing. Remove some values.`, false);
     setBusy(true);
     try {
       const j = await postJSON("/api/shopify-products/create", {
-        storeId: newP.storeId, title, templateId: newP.templateId === "none" ? "" : newP.templateId,
+        storeId: newP.storeId, title, templateId: noTpl ? "" : newP.templateId,
         description: newP.description, tags: newP.tags,
+        ...(noTpl ? { price: newP.price, options: newOptRows, productType: newP.productType } : {}),
       });
       if (j.ok && j.id) {
         setNewP(null);
@@ -738,6 +748,39 @@ export default function ShopifyProductsClient({ stores, sellers, canEdit, isAdmi
         load();
         openEdit(String(j.id));
       } else flash("✗ " + (j.error ?? "Create failed"), false);
+    } catch (e) { flash("✗ " + String((e as Error)?.message ?? "Network error"), false); }
+    setBusy(false);
+  };
+  // v761 · Copy link sản phẩm trên storefront — seller dán vào bài đăng. Chỉ có khi listing đang hiện với khách.
+  const copyProductLink = async (url: string) => {
+    let done = false;
+    try { if (navigator.clipboard && navigator.clipboard.writeText) { await navigator.clipboard.writeText(url); done = true; } } catch { done = false; }
+    if (!done) {
+      try {
+        const ta = document.createElement("textarea");
+        ta.value = url; ta.setAttribute("readonly", ""); ta.style.position = "fixed"; ta.style.opacity = "0";
+        document.body.appendChild(ta); ta.select(); done = document.execCommand("copy"); document.body.removeChild(ta);
+      } catch { done = false; }
+    }
+    flash(done ? `✓ Product link copied: ${url}` : `✗ Could not copy — the link is ${url}`, done);
+  };
+  // v761 · COPY LISTING — mặc định cùng store với title "Copy of …"; đổi sang store khác thì giữ nguyên title gốc.
+  const openCopy = (r: Row) => {
+    setCopyP({ id: r.id, srcTitle: r.title, srcStoreId: r.storeId, title: ("Copy of " + r.title).slice(0, 255), storeId: stores.some((st) => st.id === r.storeId) ? r.storeId : (stores[0]?.id ?? r.storeId), images: true });
+  };
+  const doCopy = async () => {
+    if (!copyP) return;
+    const title = copyP.title.replace(/\s+/g, " ").trim();
+    if (!title) return flash("✗ Title is required", false);
+    setBusy(true);
+    try {
+      const j = await postJSON("/api/shopify-products/duplicate", { id: copyP.id, title, storeId: copyP.storeId, images: copyP.images });
+      if (j.ok && j.id) {
+        setCopyP(null);
+        flash(`✓ Copied to ${j.store} as a draft${j.skusCleared ? ` · ${j.skusCleared} SKU(s) left empty for the new product` : ""} — change photos and title, then Save and Push`);
+        load();
+        if (j.sameStore || !storeFilter || storeFilter === copyP.storeId) openEdit(String(j.id));
+      } else flash("✗ " + (j.error ?? "Copy failed"), false);
     } catch (e) { flash("✗ " + String((e as Error)?.message ?? "Network error"), false); }
     setBusy(false);
   };
@@ -2379,6 +2422,11 @@ export default function ShopifyProductsClient({ stores, sellers, canEdit, isAdmi
                 <td style={{ padding: "8px 12px", textAlign: "right", whiteSpace: "nowrap" }}>
                   {r.onlineStoreUrl && <a href={r.onlineStoreUrl} target="_blank" rel="noreferrer" title="View on Shopify storefront" style={{ ...linkBtn(SHOP_GREEN), textDecoration: "none", marginRight: 12, fontSize: 17 }}>👁</a>}
                   {canEdit && r.dirty && <button onClick={() => doPush([r.id])} title="Push edits to Shopify" style={linkBtn("#B7791F")}>Push</button>}
+                  {/* v761 · Copy link (dán vào bài đăng) · Copy listing (nhân thành bản nháp mới) */}
+                  <div style={{ marginTop: 5, display: "flex", flexDirection: "column", alignItems: "flex-end", gap: 3 }}>
+                    {r.onlineStoreUrl && <button onClick={() => copyProductLink(r.onlineStoreUrl as string)} title={`Copy the product link: ${r.onlineStoreUrl}`} style={{ ...linkBtn(SHOP_GREEN), fontSize: 12 }}>Copy link</button>}
+                    {canEdit && <button onClick={() => openCopy(r)} disabled={busy} title="Copy this listing into a new draft — same options, prices and description" style={{ ...linkBtn("#3A5BC7"), fontSize: 12 }}>Copy listing</button>}
+                  </div>
                 </td>
               </tr>
             ))}
@@ -2460,31 +2508,89 @@ export default function ShopifyProductsClient({ stores, sellers, canEdit, isAdmi
             <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 10, marginBottom: 12 }} className="m-stack-sm">
               <div>
                 <label style={lab}>Store</label>
-                <select value={newP.storeId} disabled={busy} onChange={(e) => { const sid = e.target.value; setNewP({ ...newP, storeId: sid, templateId: "" }); loadNewTpls(sid); }} style={{ ...ctl, width: "100%" }}>
+                <select value={newP.storeId} disabled={busy} onChange={(e) => { const sid = e.target.value; setNewP({ ...newP, storeId: sid, templateId: "none" }); loadNewTpls(sid); }} style={{ ...ctl, width: "100%" }}>
                   {stores.map((st) => <option key={st.id} value={st.id}>{st.name}</option>)}
                 </select>
               </div>
               <div>
-                <label style={lab}>Template</label>
-                <select value={newP.templateId} disabled={busy || newTplsLoading} onChange={(e) => setNewP({ ...newP, templateId: e.target.value })} style={{ ...ctl, width: "100%" }}>
-                  <option value="">{newTplsLoading ? "Loading…" : "Choose a template…"}</option>
+                <label style={lab}>Template (optional)</label>
+                <select value={newP.templateId} disabled={busy} onChange={(e) => setNewP({ ...newP, templateId: e.target.value })} style={{ ...ctl, width: "100%" }}>
+                  <option value="none">{newTplsLoading ? "No template (loading templates…)" : "No template"}</option>
                   {newTpls.map((t) => <option key={t.id} value={t.id}>{t.name}</option>)}
-                  <option value="none">No template (one variant, set the price yourself)</option>
                 </select>
               </div>
             </div>
             <label style={lab}>Title <span style={{ fontWeight: 700, color: newP.title.length > 255 ? "var(--red)" : "var(--muted)" }}>({newP.title.length}/255)</span></label>
             <input value={newP.title} autoFocus maxLength={255} disabled={busy} onChange={(e) => setNewP({ ...newP, title: e.target.value })} placeholder="Product title customers will see" style={{ ...ctl, width: "100%", marginBottom: 12 }} />
+            {newP.templateId === "none" && (<>
+              <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 10, marginBottom: 12 }} className="m-stack-sm">
+                <div>
+                  <label style={lab}>Price (USD)</label>
+                  <input value={newP.price} inputMode="decimal" disabled={busy} onChange={(e) => setNewP({ ...newP, price: e.target.value })} placeholder="0.00" aria-label="Price" style={{ ...ctl, width: "100%" }} />
+                </div>
+                <div>
+                  <label style={lab}>Product type (optional)</label>
+                  <input value={newP.productType} maxLength={255} disabled={busy} onChange={(e) => setNewP({ ...newP, productType: e.target.value })} placeholder="T-Shirt, Book, Calendar" aria-label="Product type" style={{ ...ctl, width: "100%" }} />
+                </div>
+              </div>
+              <label style={lab}>Options (optional) <span style={{ fontWeight: 600 }}>— one variant per combination{newOptRows.length > 0 ? ` · ${newVariantCount} variant${newVariantCount === 1 ? "" : "s"}` : ""}</span></label>
+              {newP.opts.map((o, i) => (
+                <div key={i} style={{ display: "grid", gridTemplateColumns: "150px 1fr 30px", gap: 8, marginBottom: 8 }}>
+                  <input value={o.name} maxLength={255} disabled={busy} onChange={(e) => setNewP({ ...newP, opts: newP.opts.map((x, k) => k === i ? { ...x, name: e.target.value } : x) })} placeholder={i === 0 ? "Size" : i === 1 ? "Color" : "Style"} aria-label={`Option ${i + 1} name`} style={{ ...ctl, width: "100%" }} />
+                  <input value={o.values} disabled={busy} onChange={(e) => setNewP({ ...newP, opts: newP.opts.map((x, k) => k === i ? { ...x, values: e.target.value } : x) })} placeholder={i === 0 ? "S, M, L, XL" : "Values separated by commas"} aria-label={`Option ${i + 1} values`} style={{ ...ctl, width: "100%" }} />
+                  <button type="button" disabled={busy} onClick={() => setNewP({ ...newP, opts: newP.opts.length > 1 ? newP.opts.filter((_, k) => k !== i) : [{ name: "", values: "" }] })} title="Remove this option" style={{ border: "1px solid var(--line)", background: "#fff", borderRadius: 10, cursor: "pointer", color: "var(--muted)", fontSize: 14 }}>✕</button>
+                </div>
+              ))}
+              <div style={{ display: "flex", alignItems: "center", gap: 10, marginBottom: 12 }}>
+                {newP.opts.length < 3 && <button type="button" disabled={busy} onClick={() => setNewP({ ...newP, opts: newP.opts.concat([{ name: "", values: "" }]) })} style={{ ...ghost, padding: "6px 12px", fontSize: 12.5 }}>+ Add option</button>}
+                {newVariantCount > 100 && <span style={{ fontSize: 12.5, fontWeight: 700, color: "var(--red)" }}>{newVariantCount} variants — the limit is 100 per listing. Remove some values.</span>}
+              </div>
+            </>)}
             <label style={lab}>Description (optional)</label>
-            <textarea value={newP.description} disabled={busy} onChange={(e) => setNewP({ ...newP, description: e.target.value })} rows={5} placeholder="Plain text or HTML. Leave empty if the description will be written later." style={{ ...ctl, width: "100%", resize: "vertical", marginBottom: 12 }} />
+            <textarea value={newP.description} disabled={busy} onChange={(e) => setNewP({ ...newP, description: e.target.value })} rows={4} placeholder="Plain text or HTML. Leave empty if the description will be written later." style={{ ...ctl, width: "100%", resize: "vertical", marginBottom: 12 }} />
             <label style={lab}>Tags (optional, comma-separated)</label>
             <input value={newP.tags} disabled={busy} onChange={(e) => setNewP({ ...newP, tags: e.target.value })} placeholder="christmas, family, pajamas" style={{ ...ctl, width: "100%", marginBottom: 12 }} />
             <div style={{ fontSize: 12.5, color: "var(--muted)", lineHeight: 1.55 }}>
-              Options, variants, prices and custom options come from the template. The draft is saved in FUSION only: add photos in the next screen, then Save and Push to create it on Shopify as a draft.
+              {newP.templateId === "none"
+                ? "The draft is saved in FUSION only. Add photos, per-variant prices and custom options in the next screen, then Save and Push to create it on Shopify. For the next product, use Copy on this listing."
+                : "Options, variants, prices and custom options come from the template. The draft is saved in FUSION only: add photos in the next screen, then Save and Push to create it on Shopify as a draft."}
             </div>
             <div style={{ display: "flex", justifyContent: "flex-end", gap: 8, marginTop: 16 }}>
               <button onClick={() => setNewP(null)} disabled={busy} style={ghost}>Cancel</button>
-              <button onClick={createProduct} disabled={busy || !newP.title.trim() || !newP.templateId} style={{ ...pill(SHOP_GREEN, "#fff"), opacity: busy || !newP.title.trim() || !newP.templateId ? .55 : 1 }}>{busy ? "Creating…" : "Create draft"}</button>
+              <button onClick={createProduct} disabled={busy || !newP.title.trim() || (newP.templateId === "none" && newVariantCount > 100)} style={{ ...pill(SHOP_GREEN, "#fff"), opacity: busy || !newP.title.trim() || (newP.templateId === "none" && newVariantCount > 100) ? .55 : 1 }}>{busy ? "Creating…" : "Create draft"}</button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* v761 · COPY LISTING */}
+      {copyP && (
+        <div style={{ position: "fixed", inset: 0, background: "rgba(10,14,20,.45)", zIndex: 2950, display: "flex", alignItems: "center", justifyContent: "center", padding: 20 }} onClick={() => !busy && setCopyP(null)}>
+          <div style={{ ...card, width: 520, maxWidth: "96vw", maxHeight: "90vh", overflowY: "auto", padding: 22 }} onClick={(e) => e.stopPropagation()}>
+            <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", marginBottom: 6 }}>
+              <b style={{ fontSize: 16 }}>Copy listing</b>
+              <button onClick={() => !busy && setCopyP(null)} style={{ background: "none", border: "none", fontSize: 18, cursor: "pointer", color: "var(--muted)" }}>✕</button>
+            </div>
+            <div style={{ fontSize: 12.5, color: "var(--muted)", marginBottom: 14, lineHeight: 1.5 }}>From: {copyP.srcTitle}</div>
+            <label style={lab}>New title <span style={{ fontWeight: 700, color: "var(--muted)" }}>({copyP.title.length}/255)</span></label>
+            <input value={copyP.title} autoFocus maxLength={255} disabled={busy} onFocus={(e) => e.target.select()} onChange={(e) => setCopyP({ ...copyP, title: e.target.value })} onKeyDown={(e) => { if (e.key === "Enter") doCopy(); }} aria-label="New title" style={{ ...ctl, width: "100%", marginBottom: 12 }} />
+            {stores.length > 1 && (<>
+              <label style={lab}>Store</label>
+              <select value={copyP.storeId} disabled={busy} aria-label="Destination store"
+                onChange={(e) => { const sid = e.target.value; const auto = copyP.title === ("Copy of " + copyP.srcTitle).slice(0, 255) || copyP.title === copyP.srcTitle; setCopyP({ ...copyP, storeId: sid, title: auto ? (sid === copyP.srcStoreId ? ("Copy of " + copyP.srcTitle).slice(0, 255) : copyP.srcTitle) : copyP.title }); }}
+                style={{ ...ctl, width: "100%", marginBottom: 12 }}>
+                {stores.map((st) => <option key={st.id} value={st.id}>{st.name}{st.id === copyP.srcStoreId ? " (same store)" : ""}</option>)}
+              </select>
+            </>)}
+            <label style={{ display: "flex", alignItems: "center", gap: 8, fontSize: 13, fontWeight: 600, cursor: "pointer", marginBottom: 12 }}>
+              <input type="checkbox" checked={copyP.images} disabled={busy} onChange={(e) => setCopyP({ ...copyP, images: e.target.checked })} /> Copy the photos too
+            </label>
+            <div style={{ fontSize: 12.5, color: "var(--muted)", lineHeight: 1.55 }}>
+              Options, variants, prices, description, tags and custom options are copied. The copy is a new draft in FUSION that belongs to you: change what differs, then Save and Push.
+            </div>
+            <div style={{ display: "flex", justifyContent: "flex-end", gap: 8, marginTop: 16 }}>
+              <button onClick={() => setCopyP(null)} disabled={busy} style={ghost}>Cancel</button>
+              <button onClick={doCopy} disabled={busy || !copyP.title.trim()} style={{ ...pill(SHOP_GREEN, "#fff"), opacity: busy || !copyP.title.trim() ? .55 : 1 }}>{busy ? "Copying…" : "Copy listing"}</button>
             </div>
           </div>
         </div>

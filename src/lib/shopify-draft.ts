@@ -90,3 +90,109 @@ export function descriptionToHtml(v: unknown): string {
 export function isOwnRawDraft(row: { gid?: string | null; createdBy?: string | null; etsyPid?: string | null; aiAt?: unknown }, userId: string): boolean {
   return !row.gid && !!row.createdBy && row.createdBy === userId && !row.etsyPid && !row.aiAt;
 }
+
+// ---------------------------------------------------------------------------
+// v761 · New product KHÔNG cần template: giá + options gõ ngay trong hộp tạo (như trang Add product của Shopify),
+// và COPY LISTING: nhân một listing đã có thành bản nháp mới. Hàm THUẦN — test được.
+// ---------------------------------------------------------------------------
+
+/** "12.5" / "$12,50" / 12.5 → "12.50". Không đọc được / âm → "0.00". Tối đa 999999.99. */
+export function cleanPrice(v: unknown): string {
+  const s = String(v ?? "").trim().replace(/[$\s]/g, "").replace(/,(\d{1,2})$/, ".$1").replace(/,/g, "");
+  if (!/^\d+(\.\d+)?$/.test(s)) return "0.00";
+  const n = Math.round(parseFloat(s) * 100) / 100;
+  if (!(n >= 0) || n > 999999.99) return "0.00";
+  return n.toFixed(2);
+}
+
+/**
+ * Các dòng option người dùng gõ ("Size" + "S, M, L") → tối đa 3 option hợp lệ.
+ * values nhận mảng hoặc chuỗi cách nhau bằng dấu phẩy; bỏ trống / trùng (không phân biệt hoa thường);
+ * dòng thiếu tên hoặc không có giá trị nào thì bỏ; tên option trùng nhau giữ dòng đầu.
+ */
+export function parseOptionRows(raw: unknown): { name: string; values: string[] }[] {
+  const out: { name: string; values: string[] }[] = [];
+  const rows = Array.isArray(raw) ? raw : [];
+  const seenName: Record<string, boolean> = {};
+  for (let i = 0; i < rows.length && out.length < 3; i++) {
+    const r = (rows[i] && typeof rows[i] === "object" ? rows[i] : {}) as { name?: unknown; values?: unknown };
+    const name = String(r.name ?? "").replace(/\s+/g, " ").trim().slice(0, 255);
+    const parts: unknown[] = Array.isArray(r.values) ? r.values : String(r.values ?? "").split(",");
+    const values: string[] = [];
+    const seen: Record<string, boolean> = {};
+    for (let k = 0; k < parts.length; k++) {
+      const val = String(parts[k] ?? "").replace(/\s+/g, " ").trim().slice(0, 255);
+      const key2 = val.toLowerCase();
+      if (!val || seen[key2]) continue;
+      seen[key2] = true;
+      values.push(val);
+    }
+    const nk = name.toLowerCase();
+    if (!name || !values.length || seenName[nk]) continue;
+    seenName[nk] = true;
+    out.push({ name, values });
+  }
+  return out;
+}
+
+/** Số variant mà bộ option sẽ tạo ra (tích số giá trị). Không có option → 1. */
+export function comboCount(rows: { name: string; values: string[] }[]): number {
+  let n = 1;
+  for (let i = 0; i < rows.length; i++) n *= rows[i].values.length;
+  return n;
+}
+
+/**
+ * Options + variants từ các dòng option gõ tay, mọi variant cùng một giá. Không có option → 1 variant mặc định.
+ * Người gọi phải tự chặn khi comboCount > 100 (giới hạn variant hiện tại của FUSION) — ở đây chỉ cắt cho an toàn.
+ */
+export function draftFromOptions(rows: { name: string; values: string[] }[], price: unknown): { options: SyncedOption[]; variants: SyncedVariant[] } {
+  const p = cleanPrice(price);
+  if (!rows.length) {
+    const b = blankDraft();
+    b.variants[0].price = p;
+    return b;
+  }
+  const built = draftFromTemplate({ options: rows, variants: [] });
+  for (let i = 0; i < built.variants.length; i++) built.variants[i].price = p;
+  return built;
+}
+
+type DupVariant = { selectedOptions?: { name?: string; value?: string }[]; sku?: string };
+const sigOf = (so: { name?: string; value?: string }[] | undefined) => (so ?? []).map((s) => `${String(s?.name ?? "")}=${String(s?.value ?? "")}`).sort().join("|");
+
+/**
+ * SKU của bản COPY. SKU sinh bằng "Generate missing SKUs" mang SỐ THỨ TỰ SẢN PHẨM (TLW-0007-…): giữ nguyên cho một
+ * mẫu KHÁC là hai sản phẩm trùng mã (Google coi là một, đơn khớp nhầm nhà in). Luật:
+ *   - sameProduct (chép sang store khác, GIỮ NGUYÊN title) → giữ hết SKU: vẫn là sản phẩm đó.
+ *   - còn lại → chỉ giữ SKU nào TRÙNG với SKU của template cho đúng tổ hợp option (mã chung của phôi);
+ *     SKU riêng của listing gốc thì để trống — admin bấm Generate missing SKUs để cấp số mới.
+ */
+export function copySkus<T extends DupVariant>(variants: T[], tplVariants: { options?: Record<string, string>; sku?: string }[] | null | undefined, sameProduct: boolean): T[] {
+  if (sameProduct) return variants;
+  const tplSku: Record<string, string> = {};
+  const tv = Array.isArray(tplVariants) ? tplVariants : [];
+  for (let i = 0; i < tv.length; i++) {
+    const o = tv[i]?.options ?? {};
+    const sig = Object.keys(o).map((k) => `${k}=${o[k]}`).sort().join("|");
+    const sku = String(tv[i]?.sku ?? "").trim();
+    if (sku) tplSku[sig] = sku;
+  }
+  return variants.map((v) => {
+    const cur = String(v?.sku ?? "").trim();
+    const keep = !!cur && tplSku[sigOf(v?.selectedOptions)] === cur;
+    const next = {} as T;
+    for (const k of Object.keys(v) as (keyof T)[]) next[k] = v[k];
+    (next as DupVariant).sku = keep ? cur : "";
+    return next;
+  });
+}
+
+/** Kết quả policy audit mang sang bản copy: cờ rủi ro (high / medium) GIỮ để cổng chặn lúc Push còn hiệu lực; "clean" thì bỏ (title mới chưa được quét). */
+export function copyPolicy(p: { policyRisk?: string | null; policyHits?: unknown; policyCheckedAt?: unknown }): { policyRisk: string | null; policyHits: unknown; policyCheckedAt: Date | null } {
+  const risk = String(p.policyRisk ?? "").toLowerCase();
+  if (risk === "high" || risk === "medium") {
+    return { policyRisk: risk, policyHits: p.policyHits ?? null, policyCheckedAt: p.policyCheckedAt ? new Date(p.policyCheckedAt as string) : null };
+  }
+  return { policyRisk: null, policyHits: null, policyCheckedAt: null };
+}
