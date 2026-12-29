@@ -768,7 +768,7 @@ export default function ShopifyProductsClient({ stores, sellers, canEdit, isAdmi
   // rồi server soi policy (có thể mất tới ~1 phút) và bật. Lỗi ở bước nào báo đúng bước đó.
   const setListingStatus = async (r: Row, status: "ACTIVE" | "DRAFT") => {
     const yes = await confirm(status === "ACTIVE"
-      ? { title: "Set Active", message: `"${r.title}" will be visible to customers on ${r.storeName ?? "the store"}. ${isAdmin ? "It is pushed to Shopify first if it has changes that are not there yet." : "It is checked against policy first; this can take up to a minute."}`, confirmText: "Set Active" }
+      ? { title: "Set Active", message: `"${r.title}" will be visible to customers on ${r.storeName ?? "the store"}. ${isAdmin ? "It is pushed to Shopify first if it has changes that are not there yet." : "It is checked against policy first; this can take up to a minute."} It goes on every sales channel of the store.`, confirmText: "Set Active" }
       : { title: "Set Draft", message: `"${r.title}" will be hidden from customers on ${r.storeName ?? "the store"}. You can set it Active again later.`, confirmText: "Set Draft" });
     if (!yes) return;
     // v765 · admin cũng dùng nút này: listing bị AI policy gắn HIGH thì hỏi lại đúng như lúc Push (admin quyết định cuối).
@@ -791,8 +791,8 @@ export default function ShopifyProductsClient({ stores, sellers, canEdit, isAdmi
     await load();
     setBusy(false);
   };
-  // v765 · listing ĐANG Active mà FUSION chưa có link storefront (bật Active bằng More actions cũ, hoặc sản phẩm chưa nằm
-  // trên kênh Online Store): đăng lên Online Store nếu cần rồi đọc lại link. Không Push, không đổi nội dung.
+  // v765 · listing ĐANG Active mà FUSION chưa có link storefront (bật Active bằng More actions cũ, hoặc sản phẩm chỉ nằm
+  // trên kênh Shop): đăng lên mọi kênh bán của store (v766) rồi đọc lại link. Không Push, không đổi nội dung.
   const fetchStoreLink = async (r: Row) => {
     setBusy(true);
     try {
@@ -2543,7 +2543,7 @@ export default function ShopifyProductsClient({ stores, sellers, canEdit, isAdmi
                     <span style={{ display: "inline-flex", alignItems: "center", gap: 3 }}>
                       {r.onlineStoreUrl && <a href={r.onlineStoreUrl} target="_blank" rel="noreferrer" title="View on the storefront" aria-label="View on the storefront" style={{ ...rowIcon, color: SHOP_GREEN }}><IconEyeOpen width={14} height={14} /></a>}
                       {r.onlineStoreUrl && <button onClick={() => copyProductLink(r.onlineStoreUrl as string)} title="Copy product link" aria-label="Copy product link" style={{ ...rowIcon, color: SHOP_GREEN }}><IconLink width={13} height={13} /></button>}
-                      {!r.onlineStoreUrl && !!r.gmcGroupId && String(r.status).toUpperCase() === "ACTIVE" && canEdit && (isAdmin || r.canSetStatus) && <button onClick={() => fetchStoreLink(r)} disabled={busy} title="Get the store link (puts the product on the Online Store channel if needed)" aria-label="Get the store link" style={{ ...rowIcon, color: "#8794A5" }}><IconLink width={13} height={13} /></button>}
+                      {!r.onlineStoreUrl && !!r.gmcGroupId && String(r.status).toUpperCase() === "ACTIVE" && canEdit && (isAdmin || r.canSetStatus) && <button onClick={() => fetchStoreLink(r)} disabled={busy} title="Get the store link (also puts the product on every sales channel of the store)" aria-label="Get the store link" style={{ ...rowIcon, color: "#8794A5" }}><IconLink width={13} height={13} /></button>}
                       {canEdit && <button onClick={() => openCopy(r)} disabled={busy} title="Copy listing — make a new draft from this one" aria-label="Copy listing" style={{ ...rowIcon, color: "#3A5BC7" }}><IconCopy width={13} height={13} /></button>}
                     </span>
                     {canEdit && r.dirty && <button onClick={() => doPush([r.id])} title="Push edits to Shopify" style={linkBtn("#B7791F")}>Push</button>}
@@ -2996,7 +2996,7 @@ export default function ShopifyProductsClient({ stores, sellers, canEdit, isAdmi
                         const saveLabel = !edit.shopifyProductId ? "Save draft" : canPublish ? "Save as draft" : "Save (auto-updates Shopify)";
                         return (<>
                           <button disabled={busy} onClick={() => saveEdit(false)} title={!edit.shopifyProductId ? "Keep it as a draft in FUSION — nothing is sent to Shopify yet" : "Save and update the product on Shopify"} style={canPublish ? { ...ghost, opacity: busy ? .6 : 1 } : { ...pill(SHOP_GREEN, "#fff"), opacity: busy ? .6 : 1 }}>{busy ? "Saving…" : saveLabel}</button>
-                          {canPublish && <button disabled={busy} onClick={() => saveEdit(true)} title="Save, push to Shopify and set the listing Active" style={{ ...pill(SHOP_GREEN, "#fff"), opacity: busy ? .6 : 1 }}>{busy ? "Working…" : "Publish"}</button>}
+                          {canPublish && <button disabled={busy} onClick={() => saveEdit(true)} title="Save, push to Shopify, set the listing Active and put it on every sales channel of the store" style={{ ...pill(SHOP_GREEN, "#fff"), opacity: busy ? .6 : 1 }}>{busy ? "Working…" : "Publish"}</button>}
                         </>);
                       })()}
                     </div>

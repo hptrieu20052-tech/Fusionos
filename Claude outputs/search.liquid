@@ -208,8 +208,33 @@
         }
 
         function build(fields) {
-          var root = el('div', 'fusion-options');
+          // Card like the one on Talewix: a header ("Personalization · N fields") that folds, fields inside.
+          var root = el('details', 'fusion-options fusion-pers');
           root.setAttribute('data-fusion-options', '');
+          root.open = true;
+          var head = el('summary', 'fusion-pers__head');
+          head.appendChild(el('span', 'fusion-pers__headtitle', 'Personalization'));
+          var headNote = el('span', 'fusion-pers__headnote');
+          head.appendChild(headNote);
+          var chev = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+          chev.setAttribute('class', 'fusion-pers__chev');
+          chev.setAttribute('width', '14');
+          chev.setAttribute('height', '14');
+          chev.setAttribute('viewBox', '0 0 24 24');
+          chev.setAttribute('fill', 'none');
+          chev.setAttribute('aria-hidden', 'true');
+          var chevPath = document.createElementNS('http://www.w3.org/2000/svg', 'path');
+          chevPath.setAttribute('d', 'M6 9l6 6 6-6');
+          chevPath.setAttribute('stroke', 'currentColor');
+          chevPath.setAttribute('stroke-width', '2.2');
+          chevPath.setAttribute('stroke-linecap', 'round');
+          chevPath.setAttribute('stroke-linejoin', 'round');
+          chev.appendChild(chevPath);
+          head.appendChild(chev);
+          root.appendChild(head);
+          var body = el('div', 'fusion-pers__body');
+          root.appendChild(body);
+          var total = 0;
           fields.forEach(function (f) {
             var label = String(f.label || '').replace(/^\s+|\s+$/g, '');
             if (!label) return;
@@ -270,22 +295,87 @@
                 select.addEventListener('change', function () { showNote2(select.value); clearError(wrap); });
               }
             } else if (f.type === 'upload') {
-              wrap = el('div', 'fusion-field');
-              wrap.appendChild(el('span', 'fusion-field__label', label + (f.required ? ' *' : '')));
+              // Photo tiles: dashed box with "+", preview of the chosen photo, x to remove. With several unnamed slots only
+              // the filled ones and the next empty one show; named slots (Front / Back...) always show.
+              wrap = el('div', 'fusion-field fusion-field--upload');
+              var lu = el('span', 'fusion-field__label', label);
+              if (f.required) lu.appendChild(el('span', 'fusion-field__req', ' *'));
+              wrap.appendChild(lu);
               var names = options.length ? options : [];
               var count = names.length || Math.min(Math.max(parseInt(f.maxFiles, 10) || 1, 1), 10);
-              for (var k = 0; k < count; k++) {
+              var tiles = el('div', 'fusion-pers__tiles');
+              var slots = [];
+              var counter = !names.length && count > 1 ? el('div', 'fusion-pers__count') : null;
+              var refresh = function () {
+                var filled = 0;
+                var emptyShown = false;
+                slots.forEach(function (sl) {
+                  var has = !!(sl.input.files && sl.input.files.length);
+                  if (has) filled++;
+                  if (has) sl.tile.classList.add('is-filled'); else sl.tile.classList.remove('is-filled');
+                  if (!names.length) {
+                    if (!has && emptyShown) sl.tile.classList.add('is-hidden'); else sl.tile.classList.remove('is-hidden');
+                    if (!has) emptyShown = true;
+                  }
+                });
+                if (counter) counter.textContent = filled + ' of ' + count + ' photos added';
+              };
+              var addTile = function (k) {
                 var fname = names.length ? label + ' - ' + names[k] : (count > 1 ? label + ' ' + (k + 1) : label);
-                var row = el('label', 'fusion-field__file');
-                if (names.length) row.appendChild(el('span', null, names[k]));
-                var file = control('input', fname, !!f.required && k === 0);
+                var tile = el('label', 'fusion-pers__tile');
+                var file = control('input', fname, false);
                 file.type = 'file';
                 file.accept = 'image/*';
-                file.addEventListener('change', function () { clearError(wrap); });
-                row.appendChild(file);
-                wrap.appendChild(row);
-              }
+                file.className = 'fusion-pers__file';
+                file.setAttribute('aria-label', names.length ? label + ' - ' + names[k] : label);
+                if (f.required && k === 0) file.setAttribute('data-fusion-required', '');
+                var plus = el('span', 'fusion-pers__plus', '+');
+                plus.setAttribute('aria-hidden', 'true');
+                var text = el('span', 'fusion-pers__tiletext', names.length ? names[k] : 'Add photo');
+                var thumb = el('img', 'fusion-pers__thumb');
+                thumb.alt = '';
+                thumb.addEventListener('error', function () { if (thumb.getAttribute('src')) tile.classList.add('is-doc'); });
+                var nm = el('span', 'fusion-pers__name');
+                var clear = el('button', 'fusion-pers__clear', '×');
+                clear.type = 'button';
+                clear.setAttribute('aria-label', 'Remove photo');
+                var show = function () {
+                  var fl = file.files && file.files[0];
+                  var prev = thumb.getAttribute('src') || '';
+                  if (prev.indexOf('blob:') === 0 && window.URL && URL.revokeObjectURL) URL.revokeObjectURL(prev);
+                  tile.classList.remove('is-doc');
+                  if (fl) {
+                    nm.textContent = fl.name;
+                    if (fl.type && fl.type.indexOf('image/') === 0 && window.URL && URL.createObjectURL) thumb.src = URL.createObjectURL(fl);
+                    else { thumb.removeAttribute('src'); tile.classList.add('is-doc'); }
+                  } else {
+                    thumb.removeAttribute('src');
+                    nm.textContent = '';
+                  }
+                  refresh();
+                  clearError(wrap);
+                };
+                file.addEventListener('change', show);
+                clear.addEventListener('click', function (e) {
+                  e.preventDefault();
+                  e.stopPropagation();
+                  file.value = '';
+                  show();
+                });
+                tile.appendChild(file);
+                tile.appendChild(plus);
+                tile.appendChild(text);
+                tile.appendChild(thumb);
+                tile.appendChild(nm);
+                tile.appendChild(clear);
+                tiles.appendChild(tile);
+                slots.push({ tile: tile, input: file });
+              };
+              for (var k = 0; k < count; k++) addTile(k);
+              wrap.appendChild(tiles);
+              if (counter) wrap.appendChild(counter);
               if (f.instructions) wrap.appendChild(el('small', 'fusion-field__help', f.instructions));
+              refresh();
             } else {
               wrap = el('div', 'fusion-field');
               var l2 = el('label', 'fusion-field__label', label);
@@ -308,8 +398,10 @@
             err.hidden = true;
             err.setAttribute('role', 'alert');
             wrap.appendChild(err);
-            root.appendChild(wrap);
+            body.appendChild(wrap);
+            total++;
           });
+          headNote.textContent = total + (total === 1 ? ' field' : ' fields');
           return root;
         }
 
@@ -328,7 +420,7 @@
             var groups = {};
             for (var j = 0; j < controls.length; j++) {
               var c = controls[j];
-              if (c.disabled || !c.required) continue;
+              if (c.disabled || !(c.required || c.hasAttribute('data-fusion-required'))) continue;
               var filled = c.type === 'radio' ? c.checked : c.type === 'file' ? c.files.length > 0 : String(c.value).replace(/\s+/g, '') !== '';
               if (c.type === 'radio') groups[c.name] = groups[c.name] || filled;
               else if (!filled) return wraps[i];
@@ -347,6 +439,7 @@
           err.textContent = (picks ? 'Please choose ' : 'Please enter ') + label.toLowerCase() + ' before adding to cart.';
           err.hidden = false;
           bad.classList.add('fusion-field--invalid');
+          if (state.root && state.root.tagName === 'DETAILS') state.root.open = true;
           if (bad.scrollIntoView) bad.scrollIntoView({ block: 'center', behavior: 'smooth' });
           return false;
         }
@@ -360,7 +453,7 @@
           if (!form.getAttribute('id')) form.setAttribute('id', 'fusion-product-form');
           var formId = form.getAttribute('id');
           if (!state.root) state.root = build(state.fields);
-          if (!state.root.firstChild) return false;
+          if (!state.root.querySelector('[data-fusion-label]')) return false;
           var controls = state.root.querySelectorAll('[data-fusion-control]');
           for (var i = 0; i < controls.length; i++) controls[i].setAttribute('form', formId);
           if (state.root.nextElementSibling !== anchor) anchor.parentNode.insertBefore(state.root, anchor);
@@ -633,17 +726,80 @@
     border-width: 2px;
   }
 
-  /* FUSION: custom fields of a product (see the script in this file) */
-  .fusion-options {
-    display: grid;
-    gap: 16px;
+  /* FUSION: custom fields of a product (see the script in this file). Same card as on Talewix: a bordered box with a
+     "Personalization · N fields" header that folds, bold labels, rounded inputs, dashed photo tiles with a preview. */
+  .fusion-options.fusion-pers {
+    display: block;
+    position: relative;
+    z-index: 1;
+    box-sizing: border-box;
     width: 100%;
-    margin-block: 4px 8px;
+    margin-block: 6px 10px;
+    overflow: hidden;
+    border: 1px solid rgb(0 0 0 / 0.12);
+    border-radius: 10px;
+    background: #fff;
+    color: #1a1a1a;
+    flex: 1 1 100%;
+    grid-column: 1 / -1;
+  }
+
+  .fusion-pers > .fusion-pers__head {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    margin: 0;
+    padding: 12px 14px;
+    color: #1a1a1a;
+    font-size: 13.5px;
+    font-weight: 800;
+    letter-spacing: 0.03em;
+    line-height: 1.3;
+    text-transform: uppercase;
+    list-style: none;
+    cursor: pointer;
+    user-select: none;
+  }
+
+  .fusion-pers > .fusion-pers__head::-webkit-details-marker {
+    display: none;
+  }
+
+  .fusion-pers > .fusion-pers__head::marker {
+    content: '';
+  }
+
+  .fusion-pers__headtitle {
+    flex: 0 0 auto;
+  }
+
+  .fusion-pers__headnote {
+    flex: 1 1 auto;
+    color: #5a5a5a;
+    font-size: 12px;
+    font-weight: 500;
+    letter-spacing: 0;
+    text-transform: none;
+  }
+
+  .fusion-pers__chev {
+    flex: 0 0 auto;
+    opacity: 0.75;
+    transition: transform 0.18s ease;
+  }
+
+  .fusion-pers[open] .fusion-pers__chev {
+    transform: rotate(180deg);
+  }
+
+  .fusion-pers__body {
+    display: grid;
+    gap: 15px;
+    padding: 2px 14px 16px;
   }
 
   .fusion-field {
-    display: grid;
-    gap: 8px;
+    display: block;
     min-width: 0;
     margin: 0;
     padding: 0;
@@ -651,13 +807,18 @@
   }
 
   .fusion-field__label {
+    display: block;
+    margin-bottom: 7px;
     padding: 0;
+    color: #1a1a1a;
     font-size: 14px;
-    font-weight: 600;
+    font-weight: 700;
+    letter-spacing: 0.01em;
+    line-height: 1.35;
   }
 
   .fusion-field__req {
-    color: #c8102e;
+    color: #c0392b;
   }
 
   .fusion-field__value {
@@ -666,14 +827,46 @@
 
   .fusion-field .fusion-field__input,
   .fusion-field .fusion-field__note input {
+    display: block;
     box-sizing: border-box;
     width: 100%;
+    margin: 0;
     padding: 10px 12px;
-    border: 1px solid #cfcfcf;
+    border: 1px solid rgb(0 0 0 / 0.28);
     border-radius: 8px;
-    background: var(--color-background);
-    color: inherit;
+    outline: none;
+    background: #fff;
+    box-shadow: none;
+    color: #1a1a1a;
     font: inherit;
+    font-size: 14px;
+    line-height: 1.4;
+  }
+
+  .fusion-field .fusion-field__input:focus,
+  .fusion-field .fusion-field__note input:focus {
+    border-color: rgb(0 0 0 / 0.6);
+  }
+
+  .fusion-field select.fusion-field__input {
+    appearance: auto;
+  }
+
+  .fusion-field textarea.fusion-field__input {
+    min-height: 72px;
+    resize: vertical;
+  }
+
+  .fusion-field__note {
+    margin-top: 8px;
+  }
+
+  /* Phones: 16px in the boxes, otherwise iOS zooms the page when one gets focus */
+  @media screen and (max-width: 749px) {
+    .fusion-field .fusion-field__input,
+    .fusion-field .fusion-field__note input {
+      font-size: 16px;
+    }
   }
 
   .fusion-swatches {
@@ -704,7 +897,7 @@
     height: 34px;
     border: 1px solid rgb(0 0 0 / 0.2);
     border-radius: 50%;
-    box-shadow: 0 0 0 2px var(--color-background), 0 0 0 4px transparent;
+    box-shadow: 0 0 0 2px #fff, 0 0 0 4px transparent;
   }
 
   .fusion-swatch--text .fusion-swatch__dot {
@@ -713,12 +906,12 @@
     width: auto;
     padding: 0 12px;
     border-radius: 17px;
-    background: var(--color-background);
+    background: #fff;
     font-size: 13px;
   }
 
   .fusion-swatch input:checked + .fusion-swatch__dot {
-    box-shadow: 0 0 0 2px var(--color-background), 0 0 0 4px var(--color-primary-button-background);
+    box-shadow: 0 0 0 2px #fff, 0 0 0 4px var(--color-primary-button-background);
   }
 
   .fusion-swatch input:focus-visible + .fusion-swatch__dot {
@@ -726,27 +919,174 @@
     outline-offset: 5px;
   }
 
-  .fusion-field__file {
-    display: grid;
+  /* Photo upload: a row of dashed tiles, each shows the chosen photo */
+  .fusion-pers__tiles {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 10px;
+  }
+
+  .fusion-pers__tile {
+    position: relative;
+    display: flex;
+    flex: 0 0 auto;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
     gap: 4px;
-    font-size: 13px;
+    box-sizing: border-box;
+    width: 96px;
+    height: 96px;
+    margin: 0;
+    padding: 6px;
+    overflow: hidden;
+    border: 1.5px dashed rgb(0 0 0 / 0.22);
+    border-radius: 12px;
+    background: #f8f9fb;
+    text-align: center;
+    cursor: pointer;
+    transition: border-color 0.15s ease, background 0.15s ease;
+  }
+
+  .fusion-pers__tile:hover {
+    border-color: rgb(0 0 0 / 0.45);
+    background: #f1f3f7;
+  }
+
+  .fusion-pers__tile:focus-within {
+    border-color: rgb(0 0 0 / 0.6);
+  }
+
+  .fusion-pers__tile .fusion-pers__file {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    margin: 0;
+    padding: 0;
+    opacity: 0;
+    pointer-events: none;
+  }
+
+  .fusion-pers__plus {
+    color: #6b6b6b;
+    font-size: 26px;
+    font-weight: 400;
+    line-height: 1;
+  }
+
+  .fusion-pers__tiletext {
+    display: -webkit-box;
+    max-width: 100%;
+    overflow: hidden;
+    color: #5a5a5a;
+    font-size: 11.5px;
+    line-height: 1.25;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 2;
+    line-clamp: 2;
+  }
+
+  .fusion-pers__thumb {
+    position: absolute;
+    inset: 0;
+    display: none;
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
+  }
+
+  .fusion-pers__name {
+    position: absolute;
+    right: 0;
+    bottom: 0;
+    left: 0;
+    display: none;
+    padding: 3px 5px;
+    overflow: hidden;
+    background: rgb(0 0 0 / 0.62);
+    color: #fff;
+    font-size: 10px;
+    line-height: 1.3;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .fusion-pers__tile .fusion-pers__clear {
+    position: absolute;
+    top: 4px;
+    right: 4px;
+    z-index: 2;
+    display: none;
+    width: 20px;
+    height: 20px;
+    min-height: 0;
+    margin: 0;
+    padding: 0;
+    border: 0;
+    border-radius: 50%;
+    background: rgb(0 0 0 / 0.62);
+    color: #fff;
+    font-size: 14px;
+    line-height: 18px;
+    cursor: pointer;
+  }
+
+  .fusion-pers__tile.is-filled {
+    border-style: solid;
+    border-color: rgb(0 0 0 / 0.28);
+    background: #fff;
+  }
+
+  .fusion-pers__tile.is-filled .fusion-pers__plus,
+  .fusion-pers__tile.is-filled .fusion-pers__tiletext {
+    display: none;
+  }
+
+  .fusion-pers__tile.is-filled .fusion-pers__thumb,
+  .fusion-pers__tile.is-filled .fusion-pers__clear,
+  .fusion-pers__tile.is-filled .fusion-pers__name {
+    display: block;
+  }
+
+  .fusion-pers__tile.is-doc .fusion-pers__thumb {
+    display: none;
+  }
+
+  .fusion-pers__tile.is-hidden {
+    display: none;
+  }
+
+  .fusion-pers__count {
+    margin-top: 7px;
+    color: #5a5a5a;
+    font-size: 12px;
   }
 
   .fusion-field__help {
-    font-size: 12px;
-    opacity: 0.7;
+    display: block;
+    margin-top: 5px;
+    color: #5a5a5a;
+    font-size: 12.5px;
+    line-height: 1.4;
+    opacity: 1;
   }
 
   .fusion-field__error {
-    margin: 0;
-    color: #c8102e;
-    font-size: 13px;
+    margin: 6px 0 0;
+    color: #c0392b;
+    font-size: 12.5px;
+    line-height: 1.4;
   }
 
   .fusion-field--invalid .fusion-field__input,
+  .fusion-field--invalid .fusion-field__note input,
+  .fusion-field--invalid .fusion-pers__tile:not(.is-filled) {
+    border-color: #c0392b;
+  }
+
   .fusion-field--invalid .fusion-swatches {
     border-radius: 8px;
-    outline: 2px solid #c8102e;
+    outline: 2px solid #c0392b;
     outline-offset: 4px;
   }
 

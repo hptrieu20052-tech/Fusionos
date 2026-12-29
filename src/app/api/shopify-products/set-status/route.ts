@@ -6,7 +6,7 @@ import { levelOf } from "@/lib/rbac";
 import { storeOwnerScopeIds, sharedStoreIds, storeInScope } from "@/lib/scope";
 import { shopHost, type ShopifyCred } from "@/lib/shopify";
 import { setProductStatus } from "@/lib/shopify-bulk";
-import { ensureStoreLink, onlineStoreFinder } from "@/lib/storefront-link";
+import { channelFinder, ensureStoreLink } from "@/lib/storefront-link";
 import { hitsSummary, type PolicyHit } from "@/lib/policy-scan";
 import { auditIsFresh, auditListing } from "@/lib/policy-audit";
 import { canEditListing } from "@/lib/listing-access";
@@ -35,7 +35,8 @@ const short = (e: unknown) => String((e as Error)?.message ?? e).slice(0, 220);
  *   3. AI POLICY CHECK: chưa soi, hoặc listing đã sửa sau lần soi → soi lại ngay tại đây (ảnh + chữ). Kết quả HIGH
  *      (thương hiệu, nhân vật có bản quyền, tên / hình người nổi tiếng…) → CHẶN, chỉ admin quyết định được.
  *      Không chạy được policy check → cũng chặn (không bật "mù").
- * Bật xong: nếu sản phẩm chưa có link storefront thì đăng lên kênh Online Store và đọc lại link — nút Copy link có ngay.
+ * Bật xong: đăng sản phẩm lên TẤT CẢ kênh bán của store (v766 — Online Store, Shop, Google & YouTube…) và đọc lại link
+ * storefront — nút Copy link có ngay.
  */
 export async function POST(req: NextRequest) {
   const session = await getSession();
@@ -62,7 +63,7 @@ export async function POST(req: NextRequest) {
   }
 
   const results: { id: string; title: string; ok: boolean; status?: string; risk?: string; url?: string | null; error?: string }[] = [];
-  const onlineStore = onlineStoreFinder();
+  const channels = channelFinder();
 
   for (const r of rows) {
     const fail = (error: string, risk?: string) => { results.push({ id: r.p.id, title: r.p.title, ok: false, error, ...(risk ? { risk } : {}) }); };
@@ -107,7 +108,7 @@ export async function POST(req: NextRequest) {
       await db.update(schema.shopifyProducts).set({ status: "ACTIVE" }).where(eq(schema.shopifyProducts.id, r.p.id));
       // Link storefront: sản phẩm chưa nằm trên Online Store thì đăng lên rồi đọc lại (lỗi ở bước này không huỷ việc đã Active).
       let url: string | null = r.p.onlineStoreUrl ?? null;
-      const link = await ensureStoreLink(cred, gid, onlineStore);
+      const link = await ensureStoreLink(cred, gid, channels);
       const note = link.note;
       if (link.read) {
         url = link.url;

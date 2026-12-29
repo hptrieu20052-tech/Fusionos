@@ -5,7 +5,7 @@ import { getSession } from "@/lib/auth";
 import { levelOf } from "@/lib/rbac";
 import { storeOwnerScopeIds, sharedStoreIds } from "@/lib/scope";
 import { shopHost, type ShopifyCred } from "@/lib/shopify";
-import { ensureStoreLink, onlineStoreFinder } from "@/lib/storefront-link";
+import { channelFinder, ensureStoreLink } from "@/lib/storefront-link";
 import {
   setProductStatus, deleteProduct, addTags, removeTags,
   publishToPublications, unpublishFromPublications,
@@ -124,7 +124,7 @@ export async function POST(req: NextRequest) {
   }
 
   // ---- Per-product actions ----
-  const findOnlineStore = onlineStoreFinder();
+  const findChannels = channelFinder();
   const linkDeadline = Date.now() + 200_000;   // v765 · đọc link storefront chỉ khi còn thời gian (route 300s)
   for (const r of targets) {
     const c = credOf(r);
@@ -137,9 +137,9 @@ export async function POST(req: NextRequest) {
         case "active": {
           await setProductStatus(c.cred, gid, "ACTIVE");
           await db.update(schema.shopifyProducts).set({ status: "ACTIVE", updatedAt: new Date() }).where(eq(schema.shopifyProducts.id, r.p.id));
-          // v765 · chưa có link storefront → đăng lên Online Store nếu cần và lưu link (nút xem / copy link hiện ngay).
-          if (!r.p.onlineStoreUrl && Date.now() < linkDeadline) {
-            const link = await ensureStoreLink(c.cred, gid, findOnlineStore);
+          // v765 · lưu link storefront (nút xem / copy link hiện ngay). v766 · bật Active = đăng lên mọi kênh bán của store.
+          if (Date.now() < linkDeadline) {
+            const link = await ensureStoreLink(c.cred, gid, findChannels);
             if (link.read) await db.update(schema.shopifyProducts).set({ onlineStoreUrl: link.url, handle: link.handle || r.p.handle }).where(eq(schema.shopifyProducts.id, r.p.id));
           }
           break;
