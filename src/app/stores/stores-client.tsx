@@ -11,6 +11,7 @@ type Store = {
   id: string; name: string; marketplace: string; connectMethod: string; status: string;
   sellerName: string | null; sellerId: string | null; note: string | null; storeUrl: string | null;
   memberIds?: string[];   // v458 · seller được share store (Shopify/ShopBase)
+  sellerActivate?: boolean; // v763 · seller được tự bật Active listing của mình trên store này (Shopify)
   shop?: { live: boolean; checkFailed: boolean; sales: number | null; rating: number | null; reviews: number | null; listings: number | null; age: string | null; status: number | null; checkedAt: string } | null;
   // feeRate = % phí sàn ƯỚC TÍNH của shop (Etsy & TikTok mặc định 6.5) — sàn không trả phí theo đơn qua API
   currency: string; fxRate: string; feeRate?: string; ingestToken?: string | null; health?: { fxConvertedAt?: string; fxConvertedRate?: number; feeBackfilledAt?: string; feeBackfilledPct?: number } | null;
@@ -146,8 +147,11 @@ export function StoresClient({ canAdd, role }: { canAdd: boolean; role: string }
                     {canAdd && (
                       <span style={{ marginLeft: "auto", display: "inline-flex", gap: 4 }}>
                         {s.storeUrl && <a href={s.storeUrl} target="_blank" rel="noreferrer" onClick={(e) => e.stopPropagation()} className="st-iconbtn" title={t("st.openShop")}><IconLink width={14} height={14} /></a>}
-                        <button onClick={() => setEdit(s)} className="st-iconbtn" title={t("st.editStore")}><IconSettings width={15} height={15} /></button>
-                        <button onClick={() => delStore(s)} className="st-iconbtn danger" title={t("st.deleteStore")}><IconTrash width={14} height={14} /></button>
+                        {/* v763 · store Shopify là store chung của team: SELLER không mở cấu hình và không xoá (server cũng chặn). */}
+                        {!(role === "seller" && s.marketplace === "shopify") && (<>
+                          <button onClick={() => setEdit(s)} className="st-iconbtn" title={t("st.editStore")}><IconSettings width={15} height={15} /></button>
+                          <button onClick={() => delStore(s)} className="st-iconbtn danger" title={t("st.deleteStore")}><IconTrash width={14} height={14} /></button>
+                        </>)}
                       </span>
                     )}
                   </div>
@@ -263,6 +267,8 @@ function EditStoreModal({ store, sellers, isSeller, close, reload, flash }: { st
   const canShare = !isSeller && (store.marketplace === "shopify" || store.marketplace === "shopbase" || store.marketplace === "woocommerce"); // v498 · Woo share được cho nhiều seller
   const [members, setMembers] = useState<string[]>(store.memberIds ?? []);
   const [memPick, setMemPick] = useState("");
+  // v763 · seller tự bật Active listing của mình trên store này (chỉ Shopify; qua AI policy check ở server).
+  const [sellerActivate, setSellerActivate] = useState(!!store.sellerActivate);
   // v760 · team còn người CHƯA có quyền trên store này (đếm seller đang hoạt động, trừ chủ store) → ô "+ Add team…".
   const teamAdds: { name: string; add: number }[] = [];
   for (let i = 0; i < sellers.length; i++) {
@@ -490,6 +496,7 @@ function EditStoreModal({ store, sellers, isSeller, close, reload, flash }: { st
     }
     const body: Record<string, unknown> = { ...f };
     if (canShare) body.memberIds = members;   // v458
+    if (!isSeller && store.marketplace === "shopify") body.sellerActivate = sellerActivate; // v763
     if (Object.keys(cred).length) body.credentials = cred;
     try {
       const r = await fetch(`/api/stores/${store.id}`, { method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
@@ -579,6 +586,16 @@ function EditStoreModal({ store, sellers, isSeller, close, reload, flash }: { st
                 {teamAdds.map((tm) => <option key={tm.name} value={tm.name}>{tm.name} (+{tm.add})</option>)}
               </select>
             )}
+          </div>
+        </div>
+      )}
+      {/* v763 · SELLER TỰ BẬT ACTIVE — mặc định tắt (chỉ admin bật Active). Bật cho store team cần lên hàng nhanh. */}
+      {!isSeller && store.marketplace === "shopify" && (
+        <div style={{ display: "flex", alignItems: "flex-start", gap: 9, marginBottom: 12, border: "1px solid var(--line)", borderRadius: 12, padding: "10px 12px", background: "#FAFBFC" }}>
+          <input id="st-seller-activate" type="checkbox" checked={sellerActivate} onChange={(e) => setSellerActivate(e.target.checked)} style={{ marginTop: 3 }} />
+          <div>
+            <label htmlFor="st-seller-activate" style={{ fontSize: 13, fontWeight: 700, cursor: "pointer" }}>Sellers can set their own listings Active on this store</label>
+            <div style={{ fontSize: 12, color: "var(--muted)", lineHeight: 1.5, marginTop: 2 }}>Off: only an admin activates listings. On: a seller sees Set Active / Set Draft on listings they created; each listing must pass the AI policy check first, and HIGH risk stays blocked for an admin to decide.</div>
           </div>
         </div>
       )}

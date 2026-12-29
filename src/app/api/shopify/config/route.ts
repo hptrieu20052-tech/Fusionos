@@ -25,9 +25,9 @@ export async function POST(req: NextRequest) {
   if (!s) return NextResponse.json({ ok: false, error: "store not found" }, { status: 404 });
   if (s.marketplace !== "shopify") return NextResponse.json({ ok: false, error: "not a Shopify store" }, { status: 400 });
 
-  // Seller chỉ sửa store của mình
-  if (session.role === "seller" && s.sellerId !== session.sub) {
-    return NextResponse.json({ ok: false, error: "forbidden" }, { status: 403 });
+  // v763 · cấu hình API app của store Shopify: seller không đổi (kể cả seller đứng tên chủ store) — việc của admin.
+  if (session.role === "seller") {
+    return NextResponse.json({ ok: false, error: "forbidden: sellers cannot change a Shopify store's API settings — ask an admin" }, { status: 403 });
   }
 
   // v749 · Chuẩn hoá shopDomain: nhận cả link admin (admin.shopify.com/store/xxx) lẫn handle trần → xxx.myshopify.com.

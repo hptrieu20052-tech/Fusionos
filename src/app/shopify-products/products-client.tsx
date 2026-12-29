@@ -13,6 +13,7 @@ type Seller = { id: string; name: string };
 type Row = {
   id: string; storeId: string; storeName: string | null; sellerName: string | null;
   createdBy?: string | null; creatorName?: string | null; // v567 · chủ listing (created_by)
+  canSetStatus?: boolean; // v763 · seller được tự bật Active / Draft dòng này (store bật cờ + listing của mình)
   title: string; handle: string | null; status: string; dirty: boolean;
   variantCount: number; minPrice: number | null; maxPrice: number | null;
   // v644 · GMC item_group_id (shopify_ZZ_<pid>) — null khi listing chưa lên Shopify
@@ -758,6 +759,30 @@ export default function ShopifyProductsClient({ stores, sellers, canEdit, isAdmi
         openEdit(String(j.id));
       } else flash("✗ " + (j.error ?? "Create failed"), false);
     } catch (e) { flash("✗ " + String((e as Error)?.message ?? "Network error"), false); }
+    setBusy(false);
+  };
+  // v763 · SELLER tự bật Active / đưa về Draft. Bật Active: bản nháp chưa lên Shopify hoặc còn sửa chưa Push thì Push trước,
+  // rồi server soi policy (có thể mất tới ~1 phút) và bật. Lỗi ở bước nào báo đúng bước đó.
+  const setListingStatus = async (r: Row, status: "ACTIVE" | "DRAFT") => {
+    const yes = await confirm(status === "ACTIVE"
+      ? { title: "Set Active", message: `"${r.title}" will be visible to customers on ${r.storeName ?? "the store"}. It is checked against policy first; this can take up to a minute.`, confirmText: "Set Active" }
+      : { title: "Set Draft", message: `"${r.title}" will be hidden from customers on ${r.storeName ?? "the store"}. You can set it Active again later.`, confirmText: "Set Draft" });
+    if (!yes) return;
+    setBusy(true);
+    try {
+      if (status === "ACTIVE" && (!r.gmcGroupId || r.dirty)) {
+        flash("Pushing to Shopify first…");
+        const pj = await postJSON("/api/shopify-products/push", { ids: [r.id] });
+        const pr = ((pj.results ?? []) as { ok: boolean; error?: string }[])[0];
+        if (!pr || !pr.ok) { flash("✗ Not activated — the push failed: " + (pr?.error ?? pj.error ?? "unknown error"), false); await load(); setBusy(false); return; }
+      }
+      if (status === "ACTIVE") flash("Checking policy and activating…");
+      const j = await postJSON("/api/shopify-products/set-status", { ids: [r.id], status });
+      const one = ((j.results ?? []) as { ok: boolean; error?: string; url?: string | null }[])[0];
+      if (one && one.ok) flash(status === "ACTIVE" ? `✓ Active${one.url ? " — use the link icon to copy its link" : ""}${one.error ? " · " + one.error : ""}` : "✓ Set to Draft");
+      else flash("✗ " + (one?.error ?? j.error ?? "Could not change the status"), false);
+    } catch (e) { flash("✗ " + String((e as Error)?.message ?? "Network error"), false); }
+    await load();
     setBusy(false);
   };
   // v761 · Copy link sản phẩm trên storefront — seller dán vào bài đăng. Chỉ có khi listing đang hiện với khách.
@@ -2425,7 +2450,17 @@ export default function ShopifyProductsClient({ stores, sellers, canEdit, isAdmi
                 {/* v596 · đơn Etsy gốc — tone cam, số NHẠT (chỉ tham khảo, không phải doanh số Shopify) */}
                 <td style={{ padding: "8px", textAlign: "right", whiteSpace: "nowrap", fontSize: 12.5, fontWeight: r.etsyOrders > 0 ? 600 : 400, color: r.etsyOrders > 0 ? "#C77B3B" : "var(--faint)", opacity: r.etsyOrders > 0 ? 0.85 : 1 }} title="Orders of the original Etsy listing (reference)">{r.etsyOrders > 0 ? r.etsyOrders : "–"}</td>
                 <td style={{ padding: "8px", textAlign: "right", whiteSpace: "nowrap", fontSize: 12 }}>{r.minPrice != null && r.maxPrice != null && r.minPrice !== r.maxPrice ? `${money(r.minPrice)}–${money(r.maxPrice)}` : money(r.minPrice)}</td>
-                <td style={{ padding: "8px", textAlign: "center" }}>{statusBadge(r.status)}</td>
+                <td style={{ padding: "8px", textAlign: "center" }}>
+                  {statusBadge(r.status)}
+                  {/* v763 · seller tự bật Active / đưa về Draft listing của mình (store phải bật cho phép ở Stores → Edit store) */}
+                  {!isAdmin && canEdit && r.canSetStatus && (String(r.status).toUpperCase() === "ACTIVE" || String(r.status).toUpperCase() === "DRAFT") && (
+                    <div style={{ marginTop: 6 }}>
+                      {String(r.status).toUpperCase() === "ACTIVE"
+                        ? <button onClick={() => setListingStatus(r, "DRAFT")} disabled={busy} title="Hide this listing from the store (back to Draft)" style={{ ...linkBtn("var(--muted)"), fontSize: 11.5 }}>Set Draft</button>
+                        : <button onClick={() => setListingStatus(r, "ACTIVE")} disabled={busy} title="Make this listing visible on the store. It is pushed first if needed, then checked against policy." style={{ ...linkBtn(SHOP_GREEN), fontSize: 11.5 }}>Set Active</button>}
+                    </div>
+                  )}
+                </td>
                 {/* v203 · Actions gọn như Shopify admin: 👁 = xem trên storefront · Push (khi có sửa).
                     Edit chuyển sang click title · Etsy chuyển sang click chip nguồn ở cột Store/Seller. */}
                 <td style={{ padding: "8px 12px", textAlign: "right", whiteSpace: "nowrap" }}>

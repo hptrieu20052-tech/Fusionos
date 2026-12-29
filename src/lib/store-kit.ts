@@ -435,7 +435,9 @@ export async function saveStoreKit(storeId: string, patch: { profile?: KitProfil
     checks: patch.checks ? cleanChecks(patch.checks) : cur.checks,
     published: patch.published ? cleanPublished({ ...cur.published, ...patch.published }) : cur.published,
   };
-  await db.execute(sql`UPDATE stores SET kit_profile = ${JSON.stringify(next)}::jsonb WHERE id = ${storeId}::uuid`);
+  // v763 · GỘP vào jsonb đang có (||) thay vì ghi đè cả cột: các khoá khác của kit_profile — vd `listing`
+  // (cờ "seller tự bật Active", lib/store-flags.ts) — phải còn nguyên sau mỗi lần lưu / publish Store template.
+  await db.execute(sql`UPDATE stores SET kit_profile = COALESCE(kit_profile, '{}'::jsonb) || ${JSON.stringify(next)}::jsonb WHERE id = ${storeId}::uuid`);
 }
 
 // ---------------------------------------------------------------------------

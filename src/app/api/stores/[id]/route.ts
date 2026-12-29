@@ -4,6 +4,7 @@ import { db, schema } from "@/lib/db";
 import { eq, and, ne, sql, inArray } from "drizzle-orm";
 import { getSession } from "@/lib/auth";
 import { levelOf } from "@/lib/rbac";
+import { setSellerActivate } from "@/lib/store-flags";
 
 export const dynamic = "force-dynamic";
 
@@ -59,8 +60,11 @@ export async function PATCH(req: NextRequest, { params }: { params: { id: string
   const isSeller = session.role === "seller";
   if (isSeller) {
     // Seller chỉ sửa được store của chính mình và không đổi chủ store
-    const [own] = await db.select({ sellerId: schema.stores.sellerId }).from(schema.stores).where(eq(schema.stores.id, params.id)).limit(1);
+    const [own] = await db.select({ sellerId: schema.stores.sellerId, mk: schema.stores.marketplace }).from(schema.stores).where(eq(schema.stores.id, params.id)).limit(1);
     if (!own || own.sellerId !== session.sub) return NextResponse.json({ ok: false, error: "forbidden" }, { status: 403 });
+    // v763 · store SHOPIFY là store chung của team (API app, share seller, Store template): seller — kể cả seller đứng
+    // tên chủ store — không sửa cấu hình và không xoá. Etsy / TikTok / … giữ nguyên (seller tự nối shop, lấy token extension).
+    if (own.mk === "shopify") return NextResponse.json({ ok: false, error: "forbidden: sellers cannot change a Shopify store's settings — ask an admin" }, { status: 403 });
     delete b.sellerId;
   }
 
@@ -100,6 +104,15 @@ export async function PATCH(req: NextRequest, { params }: { params: { id: string
     patch.apiCredentials = merged;
   }
 
+  // v763 · cờ "seller tự bật Active listing của mình" — chỉ store Shopify, chỉ admin / manager đổi.
+  if (!isSeller && typeof b.sellerActivate === "boolean") {
+    const [st0] = await db.select({ mk: schema.stores.marketplace }).from(schema.stores).where(eq(schema.stores.id, params.id)).limit(1);
+    if (st0 && st0.mk === "shopify") {
+      try { await setSellerActivate(params.id, b.sellerActivate); }
+      catch (e) { return NextResponse.json({ ok: false, error: String((e as Error)?.message ?? e).slice(0, 200) }, { status: 500 }); }
+    }
+  }
+
   // v458 · SHARE STORE cho nhiều seller (Shopify/ShopBase, v500 thêm WooCommerce; admin/manager đổi, seller không).
   if (!isSeller && Array.isArray(b.memberIds)) {
     const [st] = await db.select({ mk: schema.stores.marketplace }).from(schema.stores).where(eq(schema.stores.id, params.id)).limit(1);
@@ -137,7 +150,8 @@ export async function PATCH(req: NextRequest, { params }: { params: { id: string
   } else {
     // Không đổi chủ → không cascade gì cả (trước đây save modal lần nào cũng ghi lại
     // seller_id của toàn bộ đơn + bump updated_at, gây nhiễu vô ích).
-    await db.update(schema.stores).set(patch).where(eq(schema.stores.id, params.id));
+    // v763 · body chỉ có cờ / danh sách share (không field nào của bảng stores) → không còn gì để UPDATE (drizzle ném "No values to set").
+    if (Object.keys(patch).length) await db.update(schema.stores).set(patch).where(eq(schema.stores.id, params.id));
   }
 
   // ---- v660 · ĐỔI TỈ GIÁ → TỰ QUY ĐỔI LẠI SỐ LIỆU CŨ ----
@@ -188,10 +202,12 @@ export async function DELETE(_req: NextRequest, { params }: { params: { id: stri
   const session = await getSession();
   if (!session) return NextResponse.json({ ok: false }, { status: 401 });
   if ((await levelOf(session, "stores")) < 2) return NextResponse.json({ ok: false, error: "forbidden" }, { status: 403 });
-  const [st] = await db.select({ sellerId: schema.stores.sellerId }).from(schema.stores).where(eq(schema.stores.id, params.id)).limit(1);
+  const [st] = await db.select({ sellerId: schema.stores.sellerId, mk: schema.stores.marketplace }).from(schema.stores).where(eq(schema.stores.id, params.id)).limit(1);
   if (!st) return NextResponse.json({ ok: false, error: "not found" }, { status: 404 });
   // Seller chỉ xoá store của CHÍNH MÌNH (PATCH đã có rule này — DELETE trước đây bỏ sót).
   if (session.role === "seller" && st.sellerId !== session.sub) return NextResponse.json({ ok: false, error: "forbidden" }, { status: 403 });
+  // v763 · seller không xoá store Shopify (store chung của team), kể cả khi đứng tên chủ store.
+  if (session.role === "seller" && st.mk === "shopify") return NextResponse.json({ ok: false, error: "forbidden: sellers cannot delete a Shopify store — ask an admin" }, { status: 403 });
 
   let stamped = 0;
   if (st.sellerId) {
