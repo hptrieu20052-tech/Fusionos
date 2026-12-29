@@ -13,7 +13,9 @@ import { jwtVerify } from "jose";
 // v741 · /api/telegram/webhook: Telegram gọi vào KHÔNG có cookie session → trước đây bị middleware trả 401,
 // nên nút duyệt ✅ Gửi / 🚫 Bỏ trên Telegram (AI support v730+) bấm không có tác dụng. Route tự bảo vệ bằng
 // header X-Telegram-Bot-Api-Secret-Token (= env TELEGRAM_WEBHOOK_SECRET) + kiểm tra chat id của nháp.
-const PUBLIC = ["/login", "/api/auth/login", "/api/ingest", "/api/webhooks", "/api/ping", "/api/cron", "/journey/", "/api/tiktokshops/auth", "/api/tiktok/oauth/callback", "/api/feed/", "/api/studio/public", "/api/telegram/webhook"];
+// v759 · /api/public/: tra đơn "Track Your Order" trên storefront Shopify — khách KHÔNG có session FUSION.
+// Route tự bảo vệ: phải đúng store + số đơn + ZIP giao hàng, giới hạn theo IP, chỉ trả trạng thái + mã vận đơn.
+const PUBLIC = ["/login", "/api/auth/login", "/api/ingest", "/api/webhooks", "/api/ping", "/api/cron", "/journey/", "/api/tiktokshops/auth", "/api/tiktok/oauth/callback", "/api/feed/", "/api/studio/public", "/api/telegram/webhook", "/api/public/"];
 
 // Domain chính thức của app. Đặt env CANONICAL_HOST để đổi mà không sửa code.
 const CANONICAL_HOST = process.env.CANONICAL_HOST || "os.fusiondn.com";

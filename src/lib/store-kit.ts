@@ -13,7 +13,7 @@ import { shopifyApi, shopifyGraphQL, shopifyGrantedScopes, type ShopifyCred } fr
 //  - Mặc định KHÔNG ghi đè nội dung store đang có (overwrite phải bật tay).
 // ============================================================================
 
-export type KitItemKey = "terms" | "privacy" | "refund" | "shipping" | "contact_info" | "ip" | "about" | "contact";
+export type KitItemKey = "terms" | "privacy" | "refund" | "shipping" | "contact_info" | "ip" | "about" | "contact" | "track";
 export type KitItemDef = { key: KitItemKey; kind: "policy" | "page"; label: string; policyType?: string; handle?: string; templateSuffix?: string; path: string };
 
 export const KIT_ITEMS: KitItemDef[] = [
@@ -25,6 +25,8 @@ export const KIT_ITEMS: KitItemDef[] = [
   { key: "ip", kind: "page", label: "Intellectual Property Policy", handle: "intellectual-property-policy", path: "/pages/intellectual-property-policy" },
   { key: "about", kind: "page", label: "About Us", handle: "about-us", path: "/pages/about-us" },
   { key: "contact", kind: "page", label: "Contact Us", handle: "contact-us", templateSuffix: "contact", path: "/pages/contact-us" },
+  // v759 · trang tra đơn: ô nhập số đơn + ZIP do widget của FUSION dựng (/api/public/order-tracking/widget.js)
+  { key: "track", kind: "page", label: "Track Your Order", handle: "track-your-order", path: "/pages/track-your-order" },
 ];
 
 // Menu có HANDLE CỐ ĐỊNH ở mọi store → theme master chỉ cần trỏ footer vào 2 handle này 1 lần,
@@ -32,7 +34,7 @@ export const KIT_ITEMS: KitItemDef[] = [
 export type KitMenuDef = { key: string; handle: string; title: string; items: KitItemKey[] };
 export const KIT_MENUS: KitMenuDef[] = [
   { key: "menu_policies", handle: "fusion-policies", title: "Terms & Policy", items: ["terms", "privacy", "refund", "shipping", "ip"] },
-  { key: "menu_info", handle: "fusion-info", title: "Information", items: ["about", "contact"] },
+  { key: "menu_info", handle: "fusion-info", title: "Information", items: ["about", "contact", "track"] },
 ];
 
 export type KitProfile = {
@@ -59,7 +61,7 @@ export const PROFILE_FIELDS: ProfileField[] = [
   { key: "state", label: "Governing law — US state", required: true, hint: "State where the company is registered, e.g. Wyoming" },
   { key: "aboutIntro", label: "About intro (optional)", required: false, hint: "1–2 sentences about what this store sells", multiline: true },
 ];
-export const KIT_PLACEHOLDERS = ["brand", "domain", "company", "address", "address_inline", "email", "phone", "hours", "state", "about_intro"];
+export const KIT_PLACEHOLDERS = ["brand", "domain", "company", "address", "address_inline", "email", "phone", "hours", "state", "about_intro", "app_url"];
 const OPTIONAL_PLACEHOLDERS = ["phone"];
 const DEFAULT_ABOUT_INTRO = "We design custom products and personalized gifts for the moments worth remembering.";
 export const DEFAULT_KIT_ID = "sorawix";
@@ -118,6 +120,8 @@ export function kitVars(p: KitProfile): Record<string, string> {
     hours: esc(p.hours),
     state: esc(p.state),
     about_intro: esc(p.aboutIntro || DEFAULT_ABOUT_INTRO),
+    // v759 · địa chỉ FUSION (nơi phục vụ widget tra đơn). Không phải thông tin của store → không nằm trong profile.
+    app_url: "https://" + esc(String(process.env.CANONICAL_HOST || "os.fusiondn.com")),
   };
 }
 
@@ -297,6 +301,19 @@ const SORAWIX_ITEMS: KitItems = {
       `<p>{{brand}} is operated by {{company}}.</p>`,
       `<p>{{company}}<br>{{address}}</p>`,
       `<p><em>This is our registered business address, not a returns address. Please do not send packages there. If there is a problem with a product, email us first: we resolve issues from a photo, with no return shipping.</em></p>`,
+    ].join("\n"),
+  },
+  // v759 · Ô tra đơn do widget của FUSION dựng vào thẻ #fusion-order-tracking. Chữ trong thẻ là phương án dự phòng
+  // (hiện khi script không chạy). Theme master cũng nạp cùng widget trên trang này nên không phụ thuộc việc
+  // Shopify có giữ thẻ <script> trong nội dung trang hay không.
+  track: {
+    title: "Track Your Order",
+    body: [
+      `<p>Enter your order number and the ZIP / postal code of your shipping address to see where your order is.</p>`,
+      `<div id="fusion-order-tracking"><p>If the tracking form does not appear, email your order number to <a href="mailto:{{email}}">{{email}}</a> and we will send you the status.</p></div>`,
+      `<script src="{{app_url}}/api/public/order-tracking/widget.js" async></script>`,
+      `<p>Your order number is in the confirmation email we sent you, for example #1001. Every item is made to order, so the tracking number appears once your order has shipped. Production and delivery times are in our <a href="/policies/shipping-policy">Shipping Policy</a>.</p>`,
+      `<p>Need help? Email <a href="mailto:{{email}}">{{email}}</a> and include your order number.</p>`,
     ].join("\n"),
   },
 };

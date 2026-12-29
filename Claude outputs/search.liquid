@@ -73,6 +73,10 @@
       as line item properties, refuses Add to cart while a required one is empty, and hides the express
       checkout buttons, which would skip the fields.
     {%- endcomment -%}
+    {%- comment -%} FUSION: order tracking form on the "Track Your Order" page (page published by FUSION, handle track-your-order) {%- endcomment -%}
+    {%- if request.page_type == 'page' and page.handle == 'track-your-order' -%}
+      <script src="https://os.fusiondn.com/api/public/order-tracking/widget.js" defer></script>
+    {%- endif -%}
     {%- if request.page_type == 'product' -%}
       {%- assign fusion_fields = product.metafields.fusion.options.value -%}
       {%- if fusion_fields != blank -%}
