@@ -77,6 +77,69 @@
     {%- if request.page_type == 'page' and page.handle == 'track-your-order' -%}
       <script src="https://os.fusiondn.com/api/public/order-tracking/widget.js" defer></script>
     {%- endif -%}
+    {%- comment -%}
+      FUSION: contact page (template page.contact) with text in it: details on the left, the form on the
+      right, both starting at the same height; one column on small screens with the text at a readable
+      width. A contact page without text keeps the stock centred form.
+    {%- endcomment -%}
+    {%- if template.name == 'page' and template.suffix == 'contact' and page.content != blank -%}
+      <style>
+        @media screen and (min-width: 990px) {
+          main#MainContent {
+            display: grid;
+            grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+            column-gap: clamp(32px, 4vw, 72px);
+            align-items: start;
+            width: 100%;
+            max-width: 1180px;
+            margin-inline: auto;
+            padding-inline: clamp(20px, 3vw, 40px);
+            box-sizing: border-box;
+          }
+
+          main#MainContent > .shopify-section {
+            min-width: 0;
+          }
+
+          main#MainContent > .shopify-section:nth-child(n + 3) {
+            grid-column: 1 / -1;
+          }
+
+          main#MainContent > .shopify-section > .section {
+            display: block;
+          }
+
+          main#MainContent > [id$='__main'] .text-block {
+            --max-width: none;
+            --text-align: left;
+            text-align: left;
+            align-items: flex-start;
+          }
+
+          main#MainContent > [id$='__main'] .text-block > * {
+            max-width: 100%;
+            margin-inline: 0;
+            text-align: left;
+          }
+
+          main#MainContent > [id$='__form'] .contact-form {
+            --size-style-width: 100%;
+            width: 100%;
+          }
+
+          main#MainContent > [id$='__form'] .section-content-wrapper {
+            padding-top: max(20px, calc(var(--spacing-scale) * 40px)) !important;
+            align-items: stretch;
+          }
+        }
+
+        @media screen and (max-width: 989px) {
+          main#MainContent > [id$='__main'] .text-block.rte {
+            --max-width: 34em;
+          }
+        }
+      </style>
+    {%- endif -%}
     {%- if request.page_type == 'product' -%}
       {%- assign fusion_fields = product.metafields.fusion.options.value -%}
       {%- if fusion_fields != blank -%}
@@ -419,7 +482,16 @@
     }
   }
 
-  .header .header-menu .menu-list__link--active {
+  /* FUSION: every item keeps the normal colour; the brand colour goes to the item under the pointer
+     (or keyboard focus). The current page is in the brand colour only while no item is hovered, so
+     pointing at another item never leaves two highlighted. */
+  .header .header-menu .menu-list .menu-list__link {
+    color: var(--menu-top-level-font-color);
+  }
+
+  .header .header-menu .menu-list:not(:has(.menu-list__list-item:hover)) .menu-list__link--active,
+  .header .header-menu .menu-list .menu-list__list-item:where(:hover, :focus-within) > .menu-list__link,
+  .header .header-menu .menu-list .menu-list__list-item:is([slot='more'], [slot='overflow']):has([aria-expanded='true']) > .menu-list__link {
     color: var(--color-primary-button-background);
   }
 
