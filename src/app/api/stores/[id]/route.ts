@@ -4,7 +4,6 @@ import { db, schema } from "@/lib/db";
 import { eq, and, ne, sql, inArray } from "drizzle-orm";
 import { getSession } from "@/lib/auth";
 import { levelOf } from "@/lib/rbac";
-import { setSellerActivate } from "@/lib/store-flags";
 
 export const dynamic = "force-dynamic";
 
@@ -102,15 +101,6 @@ export async function PATCH(req: NextRequest, { params }: { params: { id: string
       else merged[k] = String(v);
     }
     patch.apiCredentials = merged;
-  }
-
-  // v763 · cờ "seller tự bật Active listing của mình" — chỉ store Shopify, chỉ admin / manager đổi.
-  if (!isSeller && typeof b.sellerActivate === "boolean") {
-    const [st0] = await db.select({ mk: schema.stores.marketplace }).from(schema.stores).where(eq(schema.stores.id, params.id)).limit(1);
-    if (st0 && st0.mk === "shopify") {
-      try { await setSellerActivate(params.id, b.sellerActivate); }
-      catch (e) { return NextResponse.json({ ok: false, error: String((e as Error)?.message ?? e).slice(0, 200) }, { status: 500 }); }
-    }
   }
 
   // v458 · SHARE STORE cho nhiều seller (Shopify/ShopBase, v500 thêm WooCommerce; admin/manager đổi, seller không).

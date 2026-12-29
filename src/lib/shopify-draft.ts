@@ -3,8 +3,8 @@
 // Etsy → Push to Shopify, Woo → Copy to Shopify.
 import type { Template } from "@/lib/shopify-template";
 import type { SyncedOption, SyncedVariant } from "@/lib/shopify-products";
+import { repairVariants } from "@/lib/variant-align";
 
-const key = (o: Record<string, string>) => Object.keys(o).sort().map((k) => `${k}=${o[k]}`).join("|");
 
 /**
  * Options + variants của bản nháp theo TEMPLATE — cùng luật với Etsy → Shopify / Woo → Shopify:
@@ -14,34 +14,55 @@ const key = (o: Record<string, string>) => Object.keys(o).sort().map((k) => `${k
 export function draftFromTemplate(tpl: Pick<Template, "options" | "variants">): { options: SyncedOption[]; variants: SyncedVariant[] } {
   const tOpts = (Array.isArray(tpl.options) ? tpl.options : []).filter((o) => o && o.name && Array.isArray(o.values) && o.values.length);
   const tVars = Array.isArray(tpl.variants) ? tpl.variants : [];
-  const options: SyncedOption[] = tOpts.map((o, i) => ({ name: o.name, position: i + 1, values: o.values.slice() }));
-  let combos: Record<string, string>[] = [{}];
-  if (tVars.length) combos = tVars.map((v) => v.options ?? {});
+  let options: SyncedOption[] = tOpts.map((o, i) => ({ name: o.name, position: i + 1, values: o.values.slice() }));
+  // v765 · khoá option trong từng variant của template so KHÔNG phân biệt hoa thường / dấu cách thừa. Template lưu tên
+  // option đã cắt khoảng trắng nhưng khoá trong variant giữ nguyên chữ gõ ("Size " ≠ "Size") → trước đây giá trị của
+  // option đó rơi mất, bản nháp ra variant thiếu option và Shopify từ chối cả sản phẩm.
+  const nk = (v: unknown) => String(v ?? "").replace(/\s+/g, " ").trim().toLowerCase();
+  const recOf = (o: Record<string, string> | null | undefined): Record<string, string> => {
+    const out: Record<string, string> = {};
+    const src = (o && typeof o === "object" ? o : {}) as Record<string, string>;
+    const ks = Object.keys(src);
+    for (let i = 0; i < ks.length; i++) out[nk(ks[i])] = String(src[ks[i]] ?? "").replace(/\s+/g, " ").trim();
+    return out;
+  };
+  type Combo = { rec: Record<string, string>; hit: { price?: string; sku?: string } | null };
+  let combos: Combo[] = [{ rec: {}, hit: null }];
+  if (tVars.length) combos = tVars.map((v) => ({ rec: recOf(v.options), hit: v }));
   else if (tOpts.length) {
     for (let i = 0; i < tOpts.length; i++) {
-      const next: Record<string, string>[] = [];
+      const next: Combo[] = [];
       for (let c = 0; c < combos.length; c++) {
         for (let v = 0; v < tOpts[i].values.length; v++) {
           const row: Record<string, string> = {};
-          for (const k of Object.keys(combos[c])) row[k] = combos[c][k];
-          row[tOpts[i].name] = tOpts[i].values[v];
-          next.push(row);
+          for (const k of Object.keys(combos[c].rec)) row[k] = combos[c].rec[k];
+          row[nk(tOpts[i].name)] = tOpts[i].values[v];
+          next.push({ rec: row, hit: null });
         }
       }
       combos = next;
     }
   }
-  const byKey: Record<string, { price?: string; sku?: string }> = {};
-  for (let i = 0; i < tVars.length; i++) byKey[key(tVars[i].options ?? {})] = tVars[i];
-  const variants: SyncedVariant[] = combos.slice(0, 100).map((opts) => {
-    const hit = byKey[key(opts)];
-    const sel = tOpts.map((o) => ({ name: o.name, value: opts[o.name] ?? "" })).filter((x) => x.value);
+  const variants: SyncedVariant[] = combos.slice(0, 100).map((c) => {
+    const hit = c.hit;
+    const sel = tOpts.map((o) => ({ name: o.name, value: c.rec[nk(o.name)] ?? "" })).filter((x) => x.value);
     return {
       id: "", title: sel.map((s) => s.value).join(" / ") || "Default Title", selectedOptions: sel,
       price: hit?.price && /^\d/.test(String(hit.price)) ? String(hit.price) : "0.00",
       compareAtPrice: null, sku: String(hit?.sku ?? ""), barcode: "", inventoryItemId: null, inventoryQty: null,
     };
   });
+  // Còn lệch (variant thiếu option, giá trị chưa có trong danh sách…) → sửa bằng đúng luật của lúc Push; không sửa
+  // được thì để nguyên, Push sẽ báo rõ variant nào thiếu gì.
+  const al = repairVariants(options, variants);
+  if (!al.problems.length && al.options.length) {
+    options = al.options.map((o, i) => ({ name: o.name, position: i + 1, values: o.values.map((x) => x.name) }));
+    for (let i = 0; i < variants.length; i++) {
+      const sel = (al.optionValues[i] ?? []).map((x) => ({ name: x.optionName, value: x.name }));
+      variants[i].selectedOptions = sel;
+      variants[i].title = sel.map((x) => x.value).join(" / ") || "Default Title";
+    }
+  }
   return { options, variants };
 }
 

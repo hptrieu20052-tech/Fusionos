@@ -31,11 +31,56 @@ export const KIT_ITEMS: KitItemDef[] = [
 
 // Menu có HANDLE CỐ ĐỊNH ở mọi store → theme master chỉ cần trỏ footer vào 2 handle này 1 lần,
 // export theme sang store khác là footer tự ăn (theme lưu menu theo handle).
-export type KitMenuDef = { key: string; handle: string; title: string; items: KitItemKey[] };
+// v764 · area: menu nằm ở header hay footer (chỉ để ghi nhãn); lead: link cố định đặt TRƯỚC các mục (vd Home → "/").
+export type KitMenuDef = { key: string; handle: string; title: string; items: KitItemKey[]; area?: "header" | "footer"; lead?: { title: string; url: string }[] };
 export const KIT_MENUS: KitMenuDef[] = [
   { key: "menu_policies", handle: "fusion-policies", title: "Terms & Policy", items: ["terms", "privacy", "refund", "shipping", "ip"] },
   { key: "menu_info", handle: "fusion-info", title: "Information", items: ["about", "contact", "track"] },
+  // v764 · MENU ĐẦU TRANG (handle main-menu có sẵn ở mọi store Shopify, theme nào cũng trỏ vào):
+  // HOME · ABOUT US · CONTACT US · TRACK YOUR ORDER — đúng mẫu user chốt trên Trendbn (29-12-2026).
+  { key: "menu_main", handle: "main-menu", title: "Main menu", area: "header", lead: [{ title: "Home", url: "/" }], items: ["about", "contact", "track"] },
 ];
+
+/** Nhãn hiển thị của một menu trong danh sách Publish / kết quả. */
+export function kitMenuLabel(m: KitMenuDef): string {
+  return `${m.area === "header" ? "Header" : "Footer"} menu "${m.title}"`;
+}
+
+/** "https://x.com/pages/Contact-Us/?a=1#b" → "/pages/contact-us"; "" / "/" → "/". Dùng để so link menu, không phân biệt domain. */
+export function menuPath(url: unknown): string {
+  let s = String(url ?? "").trim().toLowerCase();
+  s = s.replace(/^https?:\/\/[^/?#]+/, "").replace(/[?#].*$/, "");
+  if (s.length > 1) s = s.replace(/\/+$/, "");
+  return s || "/";
+}
+
+/** Các đường dẫn một menu của bộ mẫu SẼ có, theo thứ tự (lead trước, rồi các trang / policy). */
+export function kitMenuPaths(m: KitMenuDef): string[] {
+  const out: string[] = (m.lead ?? []).map((l) => menuPath(l.url));
+  for (let i = 0; i < m.items.length; i++) {
+    const def = KIT_ITEMS.filter((x) => x.key === m.items[i])[0];
+    if (def) out.push(menuPath(def.path));
+  }
+  return out;
+}
+
+/** Menu đang có trên store đã ĐÚNG danh sách link của bộ mẫu chưa (cùng link, cùng thứ tự). */
+export function menuUpToDate(m: KitMenuDef, liveUrls: unknown[]): boolean {
+  const want = kitMenuPaths(m);
+  const have = liveUrls.map(menuPath);
+  if (want.length !== have.length) return false;
+  for (let i = 0; i < want.length; i++) if (want[i] !== have[i]) return false;
+  return true;
+}
+
+// Menu đầu trang MẶC ĐỊNH Shopify tạo sẵn cho store mới: Home, Catalog, Contact (store cũ hơn chỉ có Home, Catalog).
+const DEFAULT_MAIN_PATHS = ["/", "/collections/all", "/pages/contact"];
+/** Menu đầu trang còn là bản mặc định của Shopify (chưa ai sửa) → FUSION thay được mà không cần bật ghi đè. Menu rỗng cũng tính. */
+export function isDefaultMainMenu(liveUrls: unknown[]): boolean {
+  if (liveUrls.length > DEFAULT_MAIN_PATHS.length) return false;
+  for (let i = 0; i < liveUrls.length; i++) if (DEFAULT_MAIN_PATHS.indexOf(menuPath(liveUrls[i])) < 0) return false;
+  return true;
+}
 
 export type KitProfile = {
   kit: string;        // id bộ template đang dùng cho store này
@@ -496,7 +541,9 @@ const SCOPE_NEEDS: ScopeNeed[] = [
   { part: "menus", any: ["write_online_store_navigation"], add: "write_online_store_navigation" },
 ];
 
-export type KitLiveItem = { key: string; exists: boolean; id: string | null; chars: number; url: string | null };
+// v764 · chỉ có ở MENU: stale = menu đang có nhưng link KHÁC bộ mẫu (vd thiếu Track Your Order);
+// replaceable = thay được mà không cần bật ghi đè dù FUSION chưa từng publish (menu đầu trang còn mặc định, hoặc đã đúng sẵn).
+export type KitLiveItem = { key: string; exists: boolean; id: string | null; chars: number; url: string | null; stale?: boolean; replaceable?: boolean };
 export type KitLive = {
   // passwordEnabled/plan: null/"" = Shopify không trả (không đoán).
   shop: { name: string; domain: string; email: string; myshopifyDomain: string; passwordEnabled: boolean | null; plan: string } | null;
@@ -513,7 +560,8 @@ const textLen = (html: string) => String(html ?? "").replace(/<[^>]*>/g, " ").re
 
 type PolicyNode = { id: string; type: string; body: string; url: string };
 type PageNode = { id: string; handle: string; title: string };
-type MenuNode = { id: string; handle: string; title: string };
+type MenuNode = { id: string; handle: string; title: string; items?: { title?: string | null; url?: string | null }[] | null };
+const menuUrls = (m: MenuNode | undefined): unknown[] => (m && Array.isArray(m.items) ? m.items.map((x) => x?.url ?? "") : []);
 
 async function readPolicies(cred: ShopifyCred): Promise<PolicyNode[]> {
   const d = await shopifyGraphQL<{ shop?: { shopPolicies?: PolicyNode[] } }>(cred, `query { shop { shopPolicies { id type body url } } }`);
@@ -533,8 +581,15 @@ async function readPages(cred: ShopifyCred): Promise<PageNode[]> {
   return out;
 }
 async function readMenus(cred: ShopifyCred): Promise<MenuNode[]> {
-  const d = await shopifyGraphQL<{ menus?: { nodes?: MenuNode[] } }>(cred, `query { menus(first: 100) { nodes { id handle title } } }`);
-  return d.menus?.nodes ?? [];
+  // v764 · kèm link cấp 1 của từng menu: để biết menu đã đúng bộ mẫu chưa và menu đầu trang còn mặc định không.
+  // Phiên bản API nào từ chối trường items thì đọc lại không kèm (coi như không biết link → không tự thay gì).
+  try {
+    const d = await shopifyGraphQL<{ menus?: { nodes?: MenuNode[] } }>(cred, `query { menus(first: 100) { nodes { id handle title items { title url } } } }`);
+    return d.menus?.nodes ?? [];
+  } catch {
+    const d = await shopifyGraphQL<{ menus?: { nodes?: MenuNode[] } }>(cred, `query { menus(first: 100) { nodes { id handle title } } }`);
+    return d.menus?.nodes ?? [];
+  }
 }
 
 // Webhook đơn hàng đã trỏ về FUSION chưa (khớp cách /api/shopify/register-webhooks đăng ký).
@@ -596,7 +651,13 @@ export async function readKitLive(cred: ShopifyCred): Promise<KitLive> {
   for (let i = 0; i < KIT_MENUS.length; i++) {
     const mn = KIT_MENUS[i];
     const m = menuR.ok ? menuR.v.filter((x) => x.handle === mn.handle)[0] : undefined;
-    live.items.push({ key: mn.key, exists: !!m, id: m?.id ?? null, chars: 0, url: null });
+    const known = !!m && Array.isArray(m.items);            // đọc được link của menu
+    const upToDate = known && menuUpToDate(mn, menuUrls(m));
+    live.items.push({
+      key: mn.key, exists: !!m, id: m?.id ?? null, chars: 0, url: null,
+      stale: known && !upToDate,
+      replaceable: known && (upToDate || (mn.handle === "main-menu" && isDefaultMainMenu(menuUrls(m)))),
+    });
   }
   return live;
 }
@@ -676,28 +737,47 @@ export async function applyKit(
     }
   }
 
-  const menuDefs = KIT_MENUS.filter((m) => want(m.key));
+  // v764 · menu được xử lý khi: (1) người dùng tick nó, HOẶC (2) một trang / policy NẰM TRONG menu vừa được publish ở lần
+  // này — khi đó menu tự làm mới để có link (trước đây publish trang Track Your Order xong footer vẫn không có link vì
+  // menu "Information" đã tồn tại nên không được tick mặc định). Trường hợp (2) chỉ ghi khi được phép mà không cần bật
+  // ghi đè; không được phép thì lặng lẽ bỏ qua (không báo "skipped" cho thứ người dùng không chọn).
+  const justWritten = (k: string) => results.some((r) => r.key === k && r.status === "written");
+  const implicit = (m: KitMenuDef) => !want(m.key) && m.items.some((k) => justWritten(k));
+  const menuDefs = KIT_MENUS.filter((m) => want(m.key) || implicit(m));
   if (menuDefs.length) {
     let current: MenuNode[] | null = null;
     let readErr = "";
     try { current = await readMenus(cred); } catch (e) { readErr = short(e); }
     for (let i = 0; i < menuDefs.length; i++) {
       const mn = menuDefs[i];
-      const label = `Footer menu "${mn.title}"`;
+      const label = kitMenuLabel(mn);
+      const quiet = implicit(mn);
       try {
         if (!current) throw new Error("cannot read current menus — " + readErr);
         const cur = current.filter((x) => x.handle === mn.handle)[0];
-        if (cur && !mayReplace(mn.key)) { results.push({ key: mn.key, label, status: "skipped", detail: "store already has this menu" }); continue; }
+        const known = !!cur && Array.isArray(cur.items);
+        const same = known && menuUpToDate(mn, menuUrls(cur));
+        // Menu đầu trang: thay được khi còn là bản mặc định của Shopify (Home / Catalog / Contact) hoặc đã đúng sẵn.
+        const free = known && (same || (mn.handle === "main-menu" && isDefaultMainMenu(menuUrls(cur))));
+        // Menu KHÔNG được tick (tự kéo theo trang) chỉ được ghi khi FUSION từng publish nó hoặc nó "free" — công tắc ghi đè
+        // của người dùng KHÔNG áp cho menu họ không chọn (bật ghi đè để thay một policy không được phép kéo theo việc thay menu tự dựng).
+        const allowed = quiet ? (ownKeys.indexOf(mn.key) >= 0 || free) : (mayReplace(mn.key) || free);
+        if (cur && !allowed) {
+          if (!quiet) results.push({ key: mn.key, label, status: "skipped", detail: mn.handle === "main-menu" ? "the store has its own main menu — tick Allow replacing to replace it" : "store already has this menu" });
+          continue;
+        }
+        if (cur && same) { results.push({ key: mn.key, label, status: "written", detail: `handle ${mn.handle} — already has these links` }); continue; }
         // Link kiểu HTTP + đường dẫn tương đối: không phụ thuộc id của policy/page, đổi domain vẫn đúng.
-        const items = mn.items.map((k) => {
+        const items = (mn.lead ?? []).map((l) => ({ title: l.title, type: "HTTP", url: l.url })).concat(mn.items.map((k) => {
           const def = KIT_ITEMS.filter((x) => x.key === k)[0];
           return { title: kit.items[k].title, type: "HTTP", url: def.path };
-        });
+        }));
         if (cur) {
           // menuUpdate: item gửi KHÔNG kèm id = tạo mới; item cũ không gửi lại = xoá → thay trọn danh sách.
           const d = await shopifyGraphQL<{ menuUpdate?: { userErrors?: UserErr[] } }>(cred,
             `mutation($id: ID!, $title: String!, $items: [MenuItemUpdateInput!]!) { menuUpdate(id: $id, title: $title, items: $items) { menu { id } userErrors { field message } } }`,
-            { id: cur.id, title: mn.title, items });
+            // Menu đầu trang giữ nguyên tên đang có (Shopify đặt "Main menu"); menu footer của FUSION dùng tên trong bộ mẫu.
+            { id: cur.id, title: mn.handle === "main-menu" && cur.title ? cur.title : mn.title, items });
           throwUserErrors("menuUpdate", d.menuUpdate?.userErrors);
         } else {
           const d = await shopifyGraphQL<{ menuCreate?: { userErrors?: UserErr[] } }>(cred,

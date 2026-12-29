@@ -5,6 +5,7 @@ import { getSession } from "@/lib/auth";
 import { levelOf } from "@/lib/rbac";
 import { storeOwnerScopeIds, sharedStoreIds } from "@/lib/scope";
 import { shopHost, type ShopifyCred } from "@/lib/shopify";
+import { ensureStoreLink, onlineStoreFinder } from "@/lib/storefront-link";
 import {
   setProductStatus, deleteProduct, addTags, removeTags,
   publishToPublications, unpublishFromPublications,
@@ -123,13 +124,26 @@ export async function POST(req: NextRequest) {
   }
 
   // ---- Per-product actions ----
+  const findOnlineStore = onlineStoreFinder();
+  const linkDeadline = Date.now() + 200_000;   // v765 · đọc link storefront chỉ khi còn thời gian (route 300s)
   for (const r of targets) {
     const c = credOf(r);
     if (!c.ok) { results.push({ id: r.p.id, title: r.p.title, ok: false, error: "store chưa cấu hình Shopify API" }); continue; }
     const gid = r.p.shopifyProductId;
+    // v765 · bản nháp CHƯA lên Shopify không có gì để đổi status / tag / kênh — báo rõ thay cho lỗi "invalid id" của Shopify.
+    if (!gid && action !== "delete") { results.push({ id: r.p.id, title: r.p.title, ok: false, error: "Not on Shopify yet — Push this listing first (or use Set Active on its row, which pushes it for you)" }); continue; }
     try {
       switch (action) {
-        case "active": await setProductStatus(c.cred, gid, "ACTIVE"); await db.update(schema.shopifyProducts).set({ status: "ACTIVE", updatedAt: new Date() }).where(eq(schema.shopifyProducts.id, r.p.id)); break;
+        case "active": {
+          await setProductStatus(c.cred, gid, "ACTIVE");
+          await db.update(schema.shopifyProducts).set({ status: "ACTIVE", updatedAt: new Date() }).where(eq(schema.shopifyProducts.id, r.p.id));
+          // v765 · chưa có link storefront → đăng lên Online Store nếu cần và lưu link (nút xem / copy link hiện ngay).
+          if (!r.p.onlineStoreUrl && Date.now() < linkDeadline) {
+            const link = await ensureStoreLink(c.cred, gid, findOnlineStore);
+            if (link.read) await db.update(schema.shopifyProducts).set({ onlineStoreUrl: link.url, handle: link.handle || r.p.handle }).where(eq(schema.shopifyProducts.id, r.p.id));
+          }
+          break;
+        }
         case "draft": await setProductStatus(c.cred, gid, "DRAFT"); await db.update(schema.shopifyProducts).set({ status: "DRAFT", updatedAt: new Date() }).where(eq(schema.shopifyProducts.id, r.p.id)); break;
         case "archive": await setProductStatus(c.cred, gid, "ARCHIVED"); await db.update(schema.shopifyProducts).set({ status: "ARCHIVED", updatedAt: new Date() }).where(eq(schema.shopifyProducts.id, r.p.id)); break;
         case "delete": await deleteProduct(c.cred, gid); await db.delete(schema.shopifyProducts).where(eq(schema.shopifyProducts.id, r.p.id)); break;

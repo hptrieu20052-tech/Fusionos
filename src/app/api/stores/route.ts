@@ -5,7 +5,6 @@ import { desc, eq, ne, and, or, inArray, sql } from "drizzle-orm";
 import { getSession } from "@/lib/auth";
 import { levelOf } from "@/lib/rbac";
 import { scopeOwnerIds, sharedStoreIds } from "@/lib/scope";
-import { sellerActivateStoreIds } from "@/lib/store-flags";
 import { DEFAULT_FEE_PCT } from "@/lib/fee";
 
 export const dynamic = "force-dynamic";
@@ -61,9 +60,6 @@ export async function GET(req: NextRequest) {
   // v760 · kèm team: modal Edit store thêm được CẢ TEAM vào "Sellers with access" bằng một lần chọn.
   const sellers = sellerRows.map((u) => ({ id: u.id, name: u.name, inactive: u.status === "leave" || u.status === "disabled", team: (u.team ?? "").trim() || null }));
 
-  // v763 · store nào cho seller tự bật Active listing (ô tick trong modal Edit store).
-  const activateIds = await sellerActivateStoreIds().catch(() => [] as string[]);
-
   return NextResponse.json({
     ok: true,
     sellers,
@@ -80,7 +76,6 @@ export async function GET(req: NextRequest) {
       return {
         ...r.s,
         memberIds: memMap.get(r.s.id) ?? [],
-        sellerActivate: activateIds.indexOf(r.s.id) >= 0,
         apiCredentials: undefined,
         hasCredentials: shownKeys.length > 0,
         credentialKeys: shownKeys,

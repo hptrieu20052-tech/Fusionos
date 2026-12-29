@@ -6,7 +6,7 @@ import type { Session } from "@/lib/auth";
 import { levelOf } from "@/lib/rbac";
 import { shopHost, type ShopifyCred } from "@/lib/shopify";
 import {
-  KIT_ITEMS, KIT_MENUS, PROFILE_FIELDS, applyKit, buildChecklist, cleanProfile, emptyProfile, kitVars, loadKits, loadStoreKit,
+  KIT_ITEMS, KIT_MENUS, PROFILE_FIELDS, applyKit, kitMenuLabel, buildChecklist, cleanProfile, emptyProfile, kitVars, loadKits, loadStoreKit,
   pickKit, profileProblems, readKitLive, renderKitText, saveStoreKit, type KitCounts, type KitItemKey, type KitLive,
 } from "@/lib/store-kit";
 
@@ -50,7 +50,7 @@ async function kitCounts(storeId: string, email: string): Promise<KitCounts> {
 
 const ALL_KEYS = KIT_ITEMS.map((it) => it.key as string).concat(KIT_MENUS.map((m) => m.key));
 const itemList = () => KIT_ITEMS.map((it) => ({ key: it.key as string, label: it.label, kind: it.kind as string, path: it.path }))
-  .concat(KIT_MENUS.map((m) => ({ key: m.key, label: `Footer menu "${m.title}"`, kind: "menu", path: `handle: ${m.handle}` })));
+  .concat(KIT_MENUS.map((m) => ({ key: m.key, label: kitMenuLabel(m), kind: "menu", path: `handle: ${m.handle}` })));
 
 export async function GET(req: NextRequest) {
   const session = await getSession();

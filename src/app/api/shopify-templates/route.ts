@@ -77,13 +77,33 @@ const clampOptions = (v: unknown): TplOption[] =>
     values: Array.isArray((o as TplOption)?.values) ? (o as TplOption).values.map((x) => String(x).trim()).filter(Boolean).slice(0, 100) : [],
   })).filter((o) => o.name && o.values.length);
 
-const clampVariants = (v: unknown): TplVariant[] =>
+// v765 · khoá + giá trị option trong từng variant phải TRÙNG KHÍT với options đã làm sạch ở trên. Trước đây tên option
+// được cắt khoảng trắng ("Size " → "Size") còn khoá trong variant giữ nguyên chữ gõ → mọi nơi đọc `variant.options[tên
+// option]` không tìm thấy, bản nháp sinh từ template ra variant thiếu option và Shopify từ chối
+// ("Each variant must have exactly one option value for each product option"). Khoá không thuộc option nào thì bỏ.
+const nkey = (v: unknown) => String(v ?? "").replace(/\s+/g, " ").trim().toLowerCase();
+const canonVariantOptions = (raw: unknown, opts: TplOption[]): Record<string, string> => {
+  const out: Record<string, string> = {};
+  if (!raw || typeof raw !== "object") return out;
+  const src = raw as Record<string, unknown>;
+  const ks = Object.keys(src);
+  for (let i = 0; i < ks.length; i++) {
+    const val = String(src[ks[i]] ?? "").trim();
+    const opt = opts.filter((o) => nkey(o.name) === nkey(ks[i]))[0];
+    if (!opt) { if (!opts.length) out[String(ks[i])] = val; continue; }
+    const canon = opt.values.filter((x) => nkey(x) === nkey(val))[0];
+    out[opt.name] = canon ?? val;
+  }
+  return out;
+};
+
+const clampVariants = (v: unknown, opts: TplOption[]): TplVariant[] =>
   (Array.isArray(v) ? v : []).slice(0, 100).map((x) => {
     const o = x as TplVariant;
     const price = String(o?.price ?? "").trim();
     const cap = o?.compareAtPrice == null ? null : String(o.compareAtPrice).trim();
     return {
-      options: (o?.options && typeof o.options === "object") ? Object.fromEntries(Object.entries(o.options).map(([k, val]) => [String(k), String(val)])) : {},
+      options: canonVariantOptions(o?.options, opts),
       price: /^\d+(\.\d+)?$/.test(price) ? Number(price).toFixed(2) : "0.00",
       compareAtPrice: cap && /^\d+(\.\d+)?$/.test(cap) ? Number(cap).toFixed(2) : null,
       sku: o?.sku ? String(o.sku).slice(0, 80) : "",
@@ -134,7 +154,7 @@ function payloadOf(b: TplBody) {
     // Ảnh mẫu — chỉ nhận URL http(s), cắt 1000 ký tự; rác/rỗng → null (list hiện ô placeholder).
     thumbUrl: (() => { const u = String(b.thumbUrl ?? "").trim().slice(0, 1000); return /^https?:\/\//i.test(u) ? u : null; })(),
     options: clampOptions(b.options),
-    variants: clampVariants(b.variants),
+    variants: clampVariants(b.variants, clampOptions(b.options)),
     collectionIds: (Array.isArray(b.collectionIds) ? b.collectionIds : []).map(String).filter((s) => /^gid:\/\/shopify\/Collection\//.test(s)).slice(0, 50),
     publicationIds: (Array.isArray(b.publicationIds) ? b.publicationIds : []).map(String).filter((s) => /^gid:\/\/shopify\//.test(s)).slice(0, 50),
     status: ["ACTIVE", "DRAFT", "ARCHIVED"].includes(String(b.status)) ? String(b.status) : "DRAFT",

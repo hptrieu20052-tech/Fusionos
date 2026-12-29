@@ -5,7 +5,6 @@ import { getSession } from "@/lib/auth";
 import { levelOf } from "@/lib/rbac";
 import { storeOwnerScopeIds, sharedStoreIds, adminUserIds } from "@/lib/scope";
 import { isOwnRawDraft } from "@/lib/shopify-draft";
-import { sellerActivateStoreIds } from "@/lib/store-flags";
 
 export const dynamic = "force-dynamic";
 
@@ -65,7 +64,10 @@ export async function GET(req: NextRequest) {
     // v756 · canEditText: bản nháp THÔ do chính người này tạo (New product / Copy từ Woo), chưa lên Shopify,
     // AI chưa viết → Edit hiện ô Title / Tags / Description cho cả người không phải admin (PATCH cùng luật).
     const canEditText = isOwnRawDraft({ gid: r.p.shopifyProductId, createdBy: r.p.createdBy, etsyPid: r.p.etsyProductId, aiAt: r.p.aiAt }, session.sub);
-    return NextResponse.json({ ok: true, product: { ...r.p, storeName: r.storeName, videoCode: r.videoCode, videoTitle: r.videoTitle, videoThumbUrl: r.videoThumbUrl, videoPublicUrl: r.videoPublicUrl, canEditText } });
+    // v765 · canSetStatus: người này được bật Active / Draft listing này (nút Publish trong màn Edit) — admin / role không
+    // giới hạn store, chủ store, hoặc người tạo listing. Cùng luật với POST /api/shopify-products/set-status.
+    const canSetStatus = session.role === "admin" || !scopeIds || r.storeSeller === session.sub || r.p.createdBy === session.sub;
+    return NextResponse.json({ ok: true, product: { ...r.p, storeName: r.storeName, videoCode: r.videoCode, videoTitle: r.videoTitle, videoThumbUrl: r.videoThumbUrl, videoPublicUrl: r.videoPublicUrl, canEditText, canSetStatus } });
   }
 
   const rows = await db.select({
@@ -118,8 +120,6 @@ export async function GET(req: NextRequest) {
     scoped = scoped.filter((r) => r.storeSeller === session.sub || !r.p.createdBy || r.p.createdBy === session.sub || admins.includes(r.p.createdBy));
   }
   // v567 · Tên người tạo từng listing (cột/filter Seller lọc theo CHỦ LISTING, không phải chủ store)
-  // v763 · store nào cho SELLER tự bật Active / Draft listing của mình (Stores → Edit store). Admin không cần cờ này.
-  const statusStores = session.role !== "admin" && scopeIds ? await sellerActivateStoreIds() : [];
   const creatorIds = Array.from(new Set(scoped.map((r) => r.p.createdBy).filter(Boolean))) as string[];
   const creators = creatorIds.length
     ? await db.select({ id: schema.users.id, name: schema.users.fullName }).from(schema.users).where(inArray(schema.users.id, creatorIds))
@@ -204,8 +204,9 @@ export async function GET(req: NextRequest) {
       // v567 · chủ listing (created_by) — filter Seller lọc theo người này khi có
       createdBy: r.p.createdBy ?? null,
       creatorName: r.p.createdBy ? (creatorById.get(r.p.createdBy) ?? null) : null,
-      // v763 · người đang xem có được tự đổi Active / Draft cho dòng này không (seller: listing của mình + store bật cờ).
-      canSetStatus: statusStores.indexOf(String(r.p.storeId ?? "")) >= 0 && (r.storeSeller === session.sub || r.p.createdBy === session.sub),
+      // v763 · người đang xem có được tự đổi Active / Draft cho dòng này không: listing mình tạo hoặc store mình làm chủ.
+      // v765 · không còn công tắc theo store — seller được gắn vào store là làm được.
+      canSetStatus: r.storeSeller === session.sub || r.p.createdBy === session.sub,
       title: r.p.title, handle: r.p.handle, status: r.p.status, dirty: r.p.dirty,
       productType: r.p.productType ?? "",
       categoryName: (r.p.category as { name?: string } | null)?.name ?? "",

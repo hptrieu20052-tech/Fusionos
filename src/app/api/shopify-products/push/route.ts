@@ -5,11 +5,12 @@ import { getSession } from "@/lib/auth";
 import { levelOf } from "@/lib/rbac";
 import { storeOwnerScopeIds, sharedStoreIds } from "@/lib/scope";
 import { shopHost, shopifyGraphQL, type ShopifyCred } from "@/lib/shopify";
-import { pushProductToShopify, fetchOneShopifyProduct, type SyncedVariant, type SyncedImage, type SyncedOption } from "@/lib/shopify-products";
+import { pushProductToShopify, fetchOneShopifyProduct, type SyncedVariant, type SyncedImage } from "@/lib/shopify-products";
 import { payloadOf } from "@/lib/personalization";
 import { collectionAddProducts, publishToPublications, listPublications } from "@/lib/shopify-bulk";
 import type { Template } from "@/lib/shopify-template";
 import { hitsSummary, type PolicyHit } from "@/lib/policy-scan";
+import { alignError, repairNote, repairVariants } from "@/lib/variant-align";
 
 export const dynamic = "force-dynamic";
 // v172b: 60 → 300. Tạo mới từ bản nháp (productSet synchronous + upload media + chờ media xử lý)
@@ -122,14 +123,21 @@ function deliveryValueOf(tpl: Template | null | undefined): string | null {
 // v172 · Tạo sản phẩm MỚI trên Shopify từ bản nháp local. Trả về GID hoặc lỗi.
 // v172b · tpl (nếu bản nháp có template): lấy thêm category + category metafields + theme template
 // ngay trong productSet — structure/giá vẫn theo BẢN NHÁP (người dùng sửa gì giữ nấy), không theo template.
-async function createOnShopify(cred: ShopifyCred, p: Row, tpl?: Template | null): Promise<{ gid?: string; error?: string }> {
-  const opts = (Array.isArray(p.options) ? p.options as SyncedOption[] : []).filter((o) => o?.name && Array.isArray(o.values) && o.values.length);
-  const productOptions = opts.map((o, i) => ({ name: o.name, position: i + 1, values: o.values.map((v) => ({ name: v })) }));
+async function createOnShopify(cred: ShopifyCred, p: Row, tpl?: Template | null): Promise<{ gid?: string; error?: string; note?: string }> {
   const localVariants = (Array.isArray(p.variants) ? p.variants as SyncedVariant[] : []);
-  const variants = (localVariants.length ? localVariants : [{ selectedOptions: [], price: "0", sku: "" } as unknown as SyncedVariant])
-    .slice(0, 100)
-    .map((v) => ({
-      optionValues: (v.selectedOptions ?? []).map((so) => ({ optionName: so.name, name: so.value })),
+  const useVariants = (localVariants.length ? localVariants : [{ selectedOptions: [], price: "0", sku: "" } as unknown as SyncedVariant]).slice(0, 100);
+  // v764 · khớp variants với options TRƯỚC khi gọi Shopify (tên option thừa dấu cách / khác hoa thường, variant thiếu
+  // option…). Không khớp được thì báo rõ variant nào thiếu option nào, thay cho câu chung chung của Shopify
+  // "Each variant must have exactly one option value for each product option".
+  // v765 · variant THIẾU hẳn giá trị của một option (nháp sinh từ template có khoá option lệch tên) → tự lấp khi suy
+  // ra được chắc chắn (option một giá trị / variant cùng vị trí của template / đúng thứ tự tổ hợp) — xem repairVariants.
+  const al = repairVariants(p.options, useVariants, (tpl as unknown as { variants?: unknown } | null | undefined)?.variants);
+  if (al.problems.length) return { error: alignError(al.problems) };
+  const fixNote = repairNote(al.fills);
+  const productOptions = al.options;
+  const variants = useVariants
+    .map((v, vi) => ({
+      optionValues: al.optionValues[vi] ?? [],
       price: v.price || "0",
       ...(v.compareAtPrice != null && String(v.compareAtPrice).trim() !== "" ? { compareAtPrice: v.compareAtPrice } : {}),
       ...(v.sku ? { sku: v.sku } : {}),
@@ -163,7 +171,18 @@ async function createOnShopify(cred: ShopifyCred, p: Row, tpl?: Template | null)
   if (allMfs.length) input.metafields = allMfs;
   const data = await shopifyGraphQL<{ productSet?: { product?: { id: string }; userErrors?: { message: string }[] } }>(cred, PRODUCT_SET, { input });
   const ue2 = data.productSet?.userErrors ?? [];
-  if (ue2.length) return { error: ue2.map((e) => e.message).join("; ").slice(0, 200) };
+  if (ue2.length) {
+    // v765 · Shopify lặp cùng một câu cho từng variant → gộp câu trùng; lỗi về option thì kèm đúng thứ đã gửi để dò.
+    const uniq: string[] = [];
+    for (let i = 0; i < ue2.length; i++) { const m = String(ue2[i]?.message ?? "").trim(); if (m && uniq.indexOf(m) < 0) uniq.push(m); }
+    let msg = uniq.join("; ").slice(0, 200);
+    if (/option/i.test(msg)) {
+      const shape = productOptions.map((o) => `${o.name}[${o.values.length}]`).join(", ") || "no options";
+      const v0 = (variants[0]?.optionValues ?? []).map((x) => `${x.optionName}=${x.name}`).join(", ") || "no option values";
+      msg += ` (sent ${variants.length} variants; options: ${shape}; first variant: ${v0})`.slice(0, 220);
+    }
+    return { error: msg };
+  }
   const gid = data.productSet?.product?.id;
   if (!gid) return { error: "productSet returned no product id" };
 
@@ -179,7 +198,7 @@ async function createOnShopify(cred: ShopifyCred, p: Row, tpl?: Template | null)
       m: [{ ownerId: gid, namespace: "fusion", key: "options", type: "json", value: JSON.stringify(fields) }],
     }).catch(() => { /* metafield lỗi không chặn — Push personalization đẩy lại được */ });
   }
-  return { gid };
+  return { gid, ...(fixNote ? { note: fixNote } : {}) };
 }
 
 // v172b · Collections + sales channels của template — áp sau khi có GID (giống applyTemplate lúc tạo mới).
@@ -317,7 +336,7 @@ export async function POST(req: NextRequest) {
         await adoptCreated(cred, r.p, made.gid);
         // v190 · profile trùng tên Product type → gán variants vào (adoptCreated đã nạp variant GID vào DB, helper tự refetch)
         const wProf = await assignDeliveryProfile(cred, await profilesFor(cred), r.p.productType, made.gid);
-        const warn = [warn0, wProf].filter(Boolean).join("; ");
+        const warn = [made.note, warn0, wProf].filter(Boolean).join("; ");
         results.push({ id: r.p.id, title: r.p.title, ok: true, ...(warn ? { error: "partial: " + warn } : {}) });
         continue;
       }
@@ -371,7 +390,7 @@ export async function POST(req: NextRequest) {
         const warn0 = await applyTplExtras(cred, tpl, made.gid, r.p.collections, onlineStoreFor(cred));
         await adoptCreated(cred, { ...r.p, shopifyProductId: made.gid }, made.gid);
         const wProf = await assignDeliveryProfile(cred, await profilesFor(cred), r.p.productType, made.gid);
-        const warn = [warn0, wProf].filter(Boolean).join("; ");
+        const warn = [made.note, warn0, wProf].filter(Boolean).join("; ");
         results.push({ id: r.p.id, title: r.p.title, ok: true, ...(warn ? { error: "partial: " + warn } : {}) });
       } else results.push({ id: r.p.id, title: r.p.title, ok: false, error: res.error });
     } catch (e) {

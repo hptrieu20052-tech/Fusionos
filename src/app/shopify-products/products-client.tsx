@@ -7,13 +7,15 @@ import ThumbZoom from "@/components/thumb-zoom";
 import CustomOptions, { NEW_PQ, pqProblem, pqSummary, toPQ, type PQ } from "@/components/custom-options";
 import { Pager } from "@/components/pager";
 import { IconCopy, IconEyeOpen, IconLink } from "@/components/icons";
+import { repairNote, repairVariants } from "@/lib/variant-align";
+import { completeOptions, rebuildVariants, variantsMatchOptions } from "@/lib/variant-rebuild";
 
 type Store = { id: string; name: string; sellerId: string | null; sellerName: string | null };
 type Seller = { id: string; name: string };
 type Row = {
   id: string; storeId: string; storeName: string | null; sellerName: string | null;
   createdBy?: string | null; creatorName?: string | null; // v567 · chủ listing (created_by)
-  canSetStatus?: boolean; // v763 · seller được tự bật Active / Draft dòng này (store bật cờ + listing của mình)
+  canSetStatus?: boolean; // v763 · seller được tự bật Active / Draft dòng này (listing của mình / store mình làm chủ)
   title: string; handle: string | null; status: string; dirty: boolean;
   variantCount: number; minPrice: number | null; maxPrice: number | null;
   // v644 · GMC item_group_id (shopify_ZZ_<pid>) — null khi listing chưa lên Shopify
@@ -52,6 +54,7 @@ type Detail = {
   feedTitle: string | null; feedDescription: string | null; feedAt: string | null;
   status: string; options: { name: string; position: number; values: string[] }[];
   variants: Variant[]; images: Img[]; onlineStoreUrl: string | null; totalInventory: number | null; dirty: boolean;
+  canSetStatus?: boolean; // v765 · người đang mở được bật Active listing này (nút Publish)
   // v142: bộ Custom options RIÊNG của listing. null = chưa đặt riêng ⇒ đang ăn theo template.
   personalization: PQ[] | null;
   // v223: video từ Video Library đang gắn vào listing (dán #videoCode). null = chưa gắn.
@@ -765,14 +768,17 @@ export default function ShopifyProductsClient({ stores, sellers, canEdit, isAdmi
   // rồi server soi policy (có thể mất tới ~1 phút) và bật. Lỗi ở bước nào báo đúng bước đó.
   const setListingStatus = async (r: Row, status: "ACTIVE" | "DRAFT") => {
     const yes = await confirm(status === "ACTIVE"
-      ? { title: "Set Active", message: `"${r.title}" will be visible to customers on ${r.storeName ?? "the store"}. It is checked against policy first; this can take up to a minute.`, confirmText: "Set Active" }
+      ? { title: "Set Active", message: `"${r.title}" will be visible to customers on ${r.storeName ?? "the store"}. ${isAdmin ? "It is pushed to Shopify first if it has changes that are not there yet." : "It is checked against policy first; this can take up to a minute."}`, confirmText: "Set Active" }
       : { title: "Set Draft", message: `"${r.title}" will be hidden from customers on ${r.storeName ?? "the store"}. You can set it Active again later.`, confirmText: "Set Draft" });
     if (!yes) return;
+    // v765 · admin cũng dùng nút này: listing bị AI policy gắn HIGH thì hỏi lại đúng như lúc Push (admin quyết định cuối).
+    let override = false;
+    if (isAdmin && status === "ACTIVE") { const ov = await confirmPolicy([r.id]); if (ov === null) return; override = ov; }
     setBusy(true);
     try {
       if (status === "ACTIVE" && (!r.gmcGroupId || r.dirty)) {
         flash("Pushing to Shopify first…");
-        const pj = await postJSON("/api/shopify-products/push", { ids: [r.id] });
+        const pj = await postJSON("/api/shopify-products/push", { ids: [r.id], override });
         const pr = ((pj.results ?? []) as { ok: boolean; error?: string }[])[0];
         if (!pr || !pr.ok) { flash("✗ Not activated — the push failed: " + (pr?.error ?? pj.error ?? "unknown error"), false); await load(); setBusy(false); return; }
       }
@@ -781,6 +787,20 @@ export default function ShopifyProductsClient({ stores, sellers, canEdit, isAdmi
       const one = ((j.results ?? []) as { ok: boolean; error?: string; url?: string | null }[])[0];
       if (one && one.ok) flash(status === "ACTIVE" ? `✓ Active${one.url ? " — use the link icon to copy its link" : ""}${one.error ? " · " + one.error : ""}` : "✓ Set to Draft");
       else flash("✗ " + (one?.error ?? j.error ?? "Could not change the status"), false);
+    } catch (e) { flash("✗ " + String((e as Error)?.message ?? "Network error"), false); }
+    await load();
+    setBusy(false);
+  };
+  // v765 · listing ĐANG Active mà FUSION chưa có link storefront (bật Active bằng More actions cũ, hoặc sản phẩm chưa nằm
+  // trên kênh Online Store): đăng lên Online Store nếu cần rồi đọc lại link. Không Push, không đổi nội dung.
+  const fetchStoreLink = async (r: Row) => {
+    setBusy(true);
+    try {
+      flash("Reading the store link…");
+      const j = await postJSON("/api/shopify-products/set-status", { ids: [r.id], status: "ACTIVE" });
+      const one = ((j.results ?? []) as { ok: boolean; error?: string; url?: string | null }[])[0];
+      if (one && one.ok && one.url) flash("✓ Store link ready — use the link icon to copy it");
+      else flash("✗ " + (one?.error ?? j.error ?? "This product has no store link yet"), false);
     } catch (e) { flash("✗ " + String((e as Error)?.message ?? "Network error"), false); }
     await load();
     setBusy(false);
@@ -818,13 +838,46 @@ export default function ShopifyProductsClient({ stores, sellers, canEdit, isAdmi
     } catch (e) { flash("✗ " + String((e as Error)?.message ?? "Network error"), false); }
     setBusy(false);
   };
+  // v765 · variants lúc mở màn Edit — sửa Options xong gõ lại đúng giá trị cũ thì variant gốc (id Shopify, giá, SKU) quay về.
+  const origVariants = useRef<Variant[]>([]);
+  const [editFix, setEditFix] = useState("");
+  // v765 · bỏ bản sửa đang lưu trong FUSION, nạp lại listing từ Shopify (khi bản local hỏng: mất ID variant, giá bị đổi nhầm…).
+  const reloadFromShopify = async () => {
+    if (!edit || !edit.shopifyProductId) return;
+    const yes = await confirm({ title: "Reload from Shopify", message: `Discard the edits saved in FUSION for "${edit.title}" and load the product again from Shopify?\n\nTitle, description, options, variants, prices and photos will be replaced by what is on Shopify now. Custom options and the Google feed text are kept.`, confirmText: "Reload", danger: true });
+    if (!yes) return;
+    setBusy(true);
+    try {
+      const j = await postJSON("/api/shopify-products/reload", { id: edit.id });
+      if (j.ok) { flash("✓ Reloaded from Shopify"); const id = edit.id; await load(); await openEdit(id); }
+      else flash("✗ " + (j.error ?? "Reload failed"), false);
+    } catch (e) { flash("✗ " + String((e as Error)?.message ?? "Network error"), false); }
+    setBusy(false);
+  };
   const openEdit = async (id: string) => {
     setEditId(id); setEdit(null); setEditLoading(true);
     setEdPers([]); setEdPersOwn(false); setEdPersEditing(false); setEdPersTpl("");
     setEdVids([]); loadEdVids(id); // v690 · chạy nền — block Video hiện danh sách khi về
     try {
       const j = await fetch(`/api/shopify-products?id=${id}`).then((r) => r.json());
-      if (j.ok) setEdit(j.product);
+      if (j.ok) {
+        // v765 · bản nháp có variant THIẾU giá trị của một option (vd Options = Size + Material nhưng variant chỉ mang
+        // Material) → khớp lại ngay khi mở, cùng luật với lúc Push, và nói rõ đã làm gì để người dùng xem lại giá.
+        const prod = j.product as Detail;
+        let fixMsg = "";
+        const fx = repairVariants(prod.options, prod.variants);
+        if (!fx.problems.length && fx.fills.length && fx.options.length) {
+          prod.options = fx.options.map((o, i) => ({ name: o.name, position: i + 1, values: o.values.map((x) => x.name) }));
+          prod.variants = prod.variants.map((v, i) => {
+            const sel = (fx.optionValues[i] ?? []).map((x) => ({ name: x.optionName, value: x.name }));
+            return { ...v, selectedOptions: sel, title: sel.map((x) => x.value).join(" / ") || v.title };
+          });
+          fixMsg = `Variants were missing ${fx.fills.map((f) => f.option).join(", ")} — FUSION matched them to the options${repairNote(fx.fills) ? " by their order" : ""}. Check each price, then save.`;
+        }
+        origVariants.current = prod.variants.map((v) => ({ ...v }));
+        setEditFix(fixMsg);
+        setEdit(prod);
+      }
       else { flash("✗ " + (j.error ?? "Load failed"), false); setEditId(null); setEditLoading(false); return; }
       // v142: nạp bộ Custom options ĐANG áp cho listing (bộ riêng nếu có, không thì của template)
       // để mở Edit là thấy ngay, không phải đi vòng qua action hàng loạt.
@@ -835,13 +888,19 @@ export default function ShopifyProductsClient({ stores, sellers, canEdit, isAdmi
     setEditLoading(false);
   };
   // Save = tự đẩy lên Shopify luôn (không còn bước Push riêng).
-  const saveEdit = async () => {
+  // v765 · publish = true: nút PUBLISH trong màn Edit — Lưu → Push lên Shopify (tạo mới nếu chưa có) → bật Active, một lần bấm.
+  // Seller vẫn qua các cổng của /set-status (có ảnh, giá > 0, AI policy check); lỗi ở bước nào báo đúng bước đó và
+  // bản đã lưu / đã push vẫn giữ nguyên.
+  const saveEdit = async (publish = false) => {
     if (!edit) return;
     setBusy(true);
     try {
       const p = await fetch("/api/shopify-products", { method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify({
         id: edit.id, title: edit.title, bodyHtml: edit.bodyHtml, tags: edit.tags, status: edit.status,
-        vendor: edit.vendor, productType: edit.productType, options: edit.options, variants: edit.variants, images: edit.images,
+        vendor: edit.vendor, productType: edit.productType,
+        // v765 · lưu options ĐÃ chuẩn hoá (tên cắt khoảng trắng, bỏ dòng gõ dở) — cùng bộ mà variants được dựng từ đó.
+        options: completeOptions(edit.options).map((o, i) => ({ name: o.name, position: i + 1, values: o.values })),
+        variants: edit.variants, images: edit.images,
         seoTitle: edit.seoTitle, seoDescription: edit.seoDescription,
       }) }).then((r) => r.json());
       if (!p.ok) { flash("✗ " + (p.error ?? "Save failed"), false); setBusy(false); return; }
@@ -858,6 +917,23 @@ export default function ShopifyProductsClient({ stores, sellers, canEdit, isAdmi
           await postJSON("/api/shopify-products/feed-save", { id: edit.id, feedTitle: edit.feedTitle ?? "", feedDescription: edit.feedDescription ?? "" });
         } catch { /* extras lỗi không chặn Save chính */ }
       };
+      if (publish) {
+        const ovP = await confirmPolicy([edit.id]);
+        if (ovP === null) { await saveExtras(false); flash("✓ Saved — not published (HIGH policy risk)" + persWarn); setEditId(null); setBusy(false); load(); return; }
+        await saveExtras(false);
+        flash("Saved. Pushing to Shopify…");
+        const pj = await postJSON("/api/shopify-products/push", { ids: [edit.id], override: ovP });
+        const pr = ((pj.results ?? []) as { ok: boolean; error?: string }[])[0];
+        if (!pr || !pr.ok) { flash("✗ Saved, but not published — the push failed: " + (pr?.error ?? pj.error ?? "unknown error") + persWarn, false); setEditId(null); setBusy(false); load(); return; }
+        const pushWarn = String(pr.error ?? "").replace(/^partial:\s*/, "");
+        if (!persProblem) { try { await postJSON("/api/shopify-products/push-personalization", { ids: [edit.id] }); } catch { /* đẩy lại được ở lần Save sau */ } }
+        flash("Pushed. Checking policy and activating…");
+        const sj = await postJSON("/api/shopify-products/set-status", { ids: [edit.id], status: "ACTIVE" });
+        const one = ((sj.results ?? []) as { ok: boolean; error?: string; url?: string | null }[])[0];
+        if (one && one.ok) flash(`${pushWarn ? "⚠" : "✓"} Published — the listing is Active${one.error ? " · " + one.error : ""}${pushWarn ? " · " + pushWarn : ""}` + persWarn, !pushWarn);
+        else flash("✗ Saved and pushed as a draft, but not activated: " + (one?.error ?? sj.error ?? "unknown error") + persWarn, false);
+        setEditId(null); setBusy(false); load(); return;
+      }
       // v172: bản NHÁP stage từ Etsy (chưa có Shopify ID) — Save chỉ lưu local, KHÔNG tự tạo trên Shopify.
       if (!edit.shopifyProductId) { await saveExtras(false); flash("✓ Draft saved — hit Push to Shopify when it's ready" + persWarn); setEditId(null); setBusy(false); load(); return; }
       // v206 · HIGH risk: xác nhận trước khi đẩy (admin bỏ qua được). Huỷ ⇒ giữ bản lưu local, không push.
@@ -1934,22 +2010,19 @@ export default function ShopifyProductsClient({ stores, sellers, canEdit, isAdmi
   //  · "Rebuild variants" dựng lại đúng tổ hợp (tích Descartes) các giá trị option, GIỮ NGUYÊN
   //    price/compare/SKU của tổ hợp đã có (khớp theo chữ ký selectedOptions), tổ hợp mới để giá 0.
   //  Push tạo mới đọc thẳng p.options + p.variants.selectedOptions nên Push một phát là đủ.
-  const sigOf = (so: SelOpt[]) => (so ?? []).map((x) => `${x.name}=${x.value}`).join("|");
   // v264b · gõ option/giá trị là TỰ xổ lại variants (bỏ nút Rebuild). options giữ nguyên đúng thứ
-  // người dùng đang gõ (kể cả dòng trống); variants tính từ tích Descartes của option đã đủ tên+giá trị,
-  // giữ nguyên price/compare/SKU của tổ hợp đã có.
+  // người dùng đang gõ (kể cả dòng trống); variants tính từ tích Descartes của option đã đủ tên+giá trị.
+  // v765 · luật giữ variant chuyển sang lib/variant-rebuild (test được): chỉ đổi chữ thì variant đi theo vị trí — sửa tên
+  // option, sửa một giá trị, xoá một ký tự rồi gõ lại đều GIỮ id Shopify / giá / SKU; tổ hợp mới lấy giá của variant gần nhất.
   const recompute = (raw: { name: string; position: number; values: string[] }[]) => {
     if (!edit) return;
     const options = raw.map((o, i) => ({ ...o, position: i + 1 }));
-    const opts = options.map((o) => ({ name: (o.name || "").trim(), values: (o.values ?? []).map((v) => v.trim()).filter(Boolean) })).filter((o) => o.name && o.values.length);
-    const prev = new Map(edit.variants.map((v) => [sigOf(v.selectedOptions ?? []), v] as const));
+    const opts = completeOptions(options);
     if (!opts.length) {
       const keep = edit.variants[0];
       setEdit({ ...edit, options, variants: [{ id: keep?.id ?? "", title: "Default Title", selectedOptions: [], price: keep?.price ?? "0", compareAtPrice: keep?.compareAtPrice ?? null, sku: keep?.sku ?? "", inventoryQty: keep?.inventoryQty ?? null, barcode: keep?.barcode ?? "" }] });
       return;
     }
-    let combos: SelOpt[][] = [[]];
-    for (const o of opts) { const next: SelOpt[][] = []; for (const c of combos) for (const val of o.values) next.push([...c, { name: o.name, value: val }]); combos = next; }
     // v670 · TỰ SINH SKU cho tổ hợp MỚI theo khuôn SKU có sẵn của listing:
     // tiền tố chung theo đoạn "-" (vd TLW-0651) + mã viết tắt từng giá trị option
     // (Hardcover 11''x8.5'' → HAR11X85, Glossy → GLO) → TLW-0651-HAR11X85-GLO. Trùng thì thêm -2.
@@ -1957,7 +2030,7 @@ export default function ShopifyProductsClient({ stores, sellers, canEdit, isAdmi
     const oldSkus = edit.variants.map((v) => (v.sku || "").trim()).filter(Boolean);
     const skuBase = (() => {
       if (!oldSkus.length) return "";
-      const segs = oldSkus.map((s) => s.split("-"));
+      const segs = oldSkus.map((x) => x.split("-"));
       let n = 0;
       while (n < segs[0].length && segs.every((sg) => sg[n] !== undefined && sg[n] === segs[0][n])) n++;
       return segs[0].slice(0, n).join("-");
@@ -1965,21 +2038,22 @@ export default function ShopifyProductsClient({ stores, sellers, canEdit, isAdmi
     const abbr = (val: string) => val.toUpperCase().replace(/['"‘’“”]/g, "")
       .split(/[^A-Z0-9.]+/).filter(Boolean)
       .map((w) => (/^[0-9.X]+$/.test(w) ? w.replace(/\./g, "") : w.slice(0, 3))).join("").slice(0, 10);
-    const taken = new Set(oldSkus);
+    // v670 · giá tổ hợp mới = giá variant đầu khi không có variant nào gần (không để 0 — Save là push thẳng, giá $0 lên live rất nguy).
+    const basePrice = edit.variants[0]?.price ?? "0";
+    const built = rebuildVariants<Variant>({
+      prevOptions: edit.options, prevVariants: edit.variants, nextOptions: options, origVariants: origVariants.current,
+      blank: (so) => ({ id: "", title: "", selectedOptions: so, price: basePrice, compareAtPrice: null, sku: "", inventoryQty: null, barcode: "" }),
+    });
+    const taken = new Set(built.variants.map((v) => (v.sku || "").trim()).filter(Boolean));
+    oldSkus.forEach((x) => taken.add(x));
     const genSku = (so: SelOpt[]) => {
       if (!skuBase) return "";
-      let s = [skuBase, ...so.map((x) => abbr(x.value)).filter(Boolean)].join("-");
-      if (taken.has(s)) { let i = 2; while (taken.has(`${s}-${i}`)) i++; s = `${s}-${i}`; }
-      taken.add(s);
-      return s;
+      let x = [skuBase, ...so.map((y) => abbr(y.value)).filter(Boolean)].join("-");
+      if (taken.has(x)) { let i = 2; while (taken.has(`${x}-${i}`)) i++; x = `${x}-${i}`; }
+      taken.add(x);
+      return x;
     };
-    // v670 · giá tổ hợp mới = giá variant đầu (không để 0 — Save là push thẳng, giá $0 lên live rất nguy).
-    const basePrice = edit.variants[0]?.price ?? "0";
-    const variants: Variant[] = combos.slice(0, 100).map((so) => {
-      const ex = prev.get(sigOf(so));
-      return ex ? { ...ex, selectedOptions: so, title: so.map((x) => x.value).join(" / ") }
-        : { id: "", title: so.map((x) => x.value).join(" / "), selectedOptions: so, price: basePrice, compareAtPrice: null, sku: genSku(so), inventoryQty: null, barcode: "" };
-    });
+    const variants: Variant[] = built.variants.map((v, i) => (built.fresh[i] ? { ...v, sku: genSku(v.selectedOptions) } : v));
     setEdit({ ...edit, options, variants });
   };
   const setOptName = (i: number, name: string) => { if (!edit) return; recompute((edit.options ?? []).map((o, k) => k === i ? { ...o, name } : o)); };
@@ -2452,8 +2526,8 @@ export default function ShopifyProductsClient({ stores, sellers, canEdit, isAdmi
                 <td style={{ padding: "8px", textAlign: "right", whiteSpace: "nowrap", fontSize: 12 }}>{r.minPrice != null && r.maxPrice != null && r.minPrice !== r.maxPrice ? `${money(r.minPrice)}–${money(r.maxPrice)}` : money(r.minPrice)}</td>
                 <td style={{ padding: "8px", textAlign: "center" }}>
                   {statusBadge(r.status)}
-                  {/* v763 · seller tự bật Active / đưa về Draft listing của mình (store phải bật cho phép ở Stores → Edit store) */}
-                  {!isAdmin && canEdit && r.canSetStatus && (String(r.status).toUpperCase() === "ACTIVE" || String(r.status).toUpperCase() === "DRAFT") && (
+                  {/* v763 · seller tự bật Active / đưa về Draft listing của mình (v765: không cần bật gì ở store; admin cũng có nút này) */}
+                  {canEdit && (isAdmin || r.canSetStatus) && (String(r.status).toUpperCase() === "ACTIVE" || String(r.status).toUpperCase() === "DRAFT") && (
                     <div style={{ marginTop: 6 }}>
                       {String(r.status).toUpperCase() === "ACTIVE"
                         ? <button onClick={() => setListingStatus(r, "DRAFT")} disabled={busy} title="Hide this listing from the store (back to Draft)" style={{ ...linkBtn("var(--muted)"), fontSize: 11.5 }}>Set Draft</button>
@@ -2469,6 +2543,7 @@ export default function ShopifyProductsClient({ stores, sellers, canEdit, isAdmi
                     <span style={{ display: "inline-flex", alignItems: "center", gap: 3 }}>
                       {r.onlineStoreUrl && <a href={r.onlineStoreUrl} target="_blank" rel="noreferrer" title="View on the storefront" aria-label="View on the storefront" style={{ ...rowIcon, color: SHOP_GREEN }}><IconEyeOpen width={14} height={14} /></a>}
                       {r.onlineStoreUrl && <button onClick={() => copyProductLink(r.onlineStoreUrl as string)} title="Copy product link" aria-label="Copy product link" style={{ ...rowIcon, color: SHOP_GREEN }}><IconLink width={13} height={13} /></button>}
+                      {!r.onlineStoreUrl && !!r.gmcGroupId && String(r.status).toUpperCase() === "ACTIVE" && canEdit && (isAdmin || r.canSetStatus) && <button onClick={() => fetchStoreLink(r)} disabled={busy} title="Get the store link (puts the product on the Online Store channel if needed)" aria-label="Get the store link" style={{ ...rowIcon, color: "#8794A5" }}><IconLink width={13} height={13} /></button>}
                       {canEdit && <button onClick={() => openCopy(r)} disabled={busy} title="Copy listing — make a new draft from this one" aria-label="Copy listing" style={{ ...rowIcon, color: "#3A5BC7" }}><IconCopy width={13} height={13} /></button>}
                     </span>
                     {canEdit && r.dirty && <button onClick={() => doPush([r.id])} title="Push edits to Shopify" style={linkBtn("#B7791F")}>Push</button>}
@@ -2623,7 +2698,7 @@ export default function ShopifyProductsClient({ stores, sellers, canEdit, isAdmi
             <input value={newP.tags} disabled={busy} onChange={(e) => setNewP({ ...newP, tags: e.target.value })} placeholder="christmas, family, pajamas" style={{ ...ctl, width: "100%", marginBottom: 12 }} />
             <div style={{ fontSize: 12.5, color: "var(--muted)", lineHeight: 1.55 }}>
               {newP.templateId === "none"
-                ? "The draft is saved in FUSION only. Add photos, per-variant prices and custom options in the next screen, then Save and Push to create it on Shopify. For the next product, use Copy on this listing."
+                ? "Next screen: add photos, check prices and custom options, then choose Publish (goes live on the store) or Save draft. For the next product, use Copy listing on this one."
                 : "Options, variants, prices and custom options come from the template. The draft is saved in FUSION only: add photos in the next screen, then Save and Push to create it on Shopify as a draft."}
             </div>
             <div style={{ display: "flex", justifyContent: "flex-end", gap: 8, marginTop: 16 }}>
@@ -2875,6 +2950,13 @@ export default function ShopifyProductsClient({ stores, sellers, canEdit, isAdmi
                       ))}
                       {(edit.options ?? []).length < 3 && <button onClick={addOption} style={{ ...ghost, padding: "6px 12px", fontSize: 12.5 }}>+ Add option</button>}
                     </div>
+                    {editFix && <div style={{ fontSize: 12.5, color: "#8A5A00", background: "#FFF7E6", border: "1px solid #F3DDAF", borderRadius: 8, padding: "8px 10px", marginBottom: 10 }}>{editFix}</div>}
+                    {!editFix && !variantsMatchOptions(edit.options, edit.variants) && (
+                      <div style={{ fontSize: 12.5, color: "#8A5A00", background: "#FFF7E6", border: "1px solid #F3DDAF", borderRadius: 8, padding: "8px 10px", marginBottom: 10, display: "flex", alignItems: "center", justifyContent: "space-between", gap: 10, flexWrap: "wrap" }}>
+                        <span>Options and variants do not match, so Shopify will reject this listing.</span>
+                        <button onClick={() => recompute(edit.options ?? [])} style={{ ...ghost, padding: "5px 12px", fontSize: 12.5 }}>Rebuild variants</button>
+                      </div>
+                    )}
                     <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", flexWrap: "wrap", gap: 8 }}>
                       <label style={lab}>Variants ({edit.variants.length}) — price / compare-at / SKU</label>
                       <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
@@ -2905,9 +2987,18 @@ export default function ShopifyProductsClient({ stores, sellers, canEdit, isAdmi
                         </tbody>
                       </table>
                     </div>
-                    <div style={{ display: "flex", justifyContent: "flex-end", gap: 10, marginTop: 16 }}>
+                    <div style={{ display: "flex", justifyContent: "flex-end", alignItems: "center", gap: 10, marginTop: 16, flexWrap: "wrap" }}>
+                      {edit.shopifyProductId && <button disabled={busy} onClick={reloadFromShopify} title="Discard the edits saved in FUSION and load this product again from Shopify" style={{ ...linkBtn("var(--muted)"), fontSize: 12.5, marginRight: "auto" }}>Reload from Shopify</button>}
                       <button onClick={() => setEditId(null)} style={ghost}>Cancel</button>
-                      <button disabled={busy} onClick={saveEdit} style={{ ...pill(SHOP_GREEN, "#fff"), opacity: busy ? .6 : 1 }}>{busy ? "Saving…" : "Save (auto-updates Shopify)"}</button>
+                      {/* v765 · chưa Active: hai nút như Shopify — lưu ở trạng thái nháp, hoặc Publish (lưu + push + bật Active) */}
+                      {(() => {
+                        const canPublish = (isAdmin || !!edit.canSetStatus) && String(edit.status).toUpperCase() !== "ACTIVE" && String(edit.status).toUpperCase() !== "ARCHIVED";
+                        const saveLabel = !edit.shopifyProductId ? "Save draft" : canPublish ? "Save as draft" : "Save (auto-updates Shopify)";
+                        return (<>
+                          <button disabled={busy} onClick={() => saveEdit(false)} title={!edit.shopifyProductId ? "Keep it as a draft in FUSION — nothing is sent to Shopify yet" : "Save and update the product on Shopify"} style={canPublish ? { ...ghost, opacity: busy ? .6 : 1 } : { ...pill(SHOP_GREEN, "#fff"), opacity: busy ? .6 : 1 }}>{busy ? "Saving…" : saveLabel}</button>
+                          {canPublish && <button disabled={busy} onClick={() => saveEdit(true)} title="Save, push to Shopify and set the listing Active" style={{ ...pill(SHOP_GREEN, "#fff"), opacity: busy ? .6 : 1 }}>{busy ? "Working…" : "Publish"}</button>}
+                        </>);
+                      })()}
                     </div>
                   </div>
                 </div>

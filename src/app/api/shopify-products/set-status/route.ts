@@ -5,12 +5,11 @@ import { getSession } from "@/lib/auth";
 import { levelOf } from "@/lib/rbac";
 import { storeOwnerScopeIds, sharedStoreIds, storeInScope } from "@/lib/scope";
 import { shopHost, type ShopifyCred } from "@/lib/shopify";
-import { setProductStatus, listPublications, publishToPublications } from "@/lib/shopify-bulk";
-import { fetchOneShopifyProduct } from "@/lib/shopify-products";
+import { setProductStatus } from "@/lib/shopify-bulk";
+import { ensureStoreLink, onlineStoreFinder } from "@/lib/storefront-link";
 import { hitsSummary, type PolicyHit } from "@/lib/policy-scan";
 import { auditIsFresh, auditListing } from "@/lib/policy-audit";
 import { canEditListing } from "@/lib/listing-access";
-import { sellerActivateStoreIds } from "@/lib/store-flags";
 
 export const dynamic = "force-dynamic";
 export const maxDuration = 300;
@@ -26,8 +25,9 @@ const short = (e: unknown) => String((e as Error)?.message ?? e).slice(0, 220);
  *
  * Ai được gọi:
  *   - admin / role không giới hạn store: mọi listing trong tầm nhìn, không qua các cổng bên dưới.
- *   - seller: listing MÌNH tạo (hoặc store mình làm chủ) VÀ store phải bật "Sellers can set their own listings Active"
- *     (Stores → Edit store; lib/store-flags). Store chưa bật → 403.
+ *   - seller: listing MÌNH tạo, hoặc mọi listing của store mình làm chủ — trên BẤT KỲ store nào seller được gắn
+ *     (chủ store / được share). v765 · bỏ công tắc theo từng store của v763 (user: "seller nào được gắn vào store thì
+ *     có quyền listing, chỉnh sửa listing").
  *
  * Cổng khi SELLER bật ACTIVE (theo thứ tự, lỗi nào báo lỗi đó, không bật):
  *   1. Listing đã lên Shopify (có GID) — chưa thì Push trước.
@@ -60,22 +60,9 @@ export async function POST(req: NextRequest) {
   if (rows.some((r) => !canEditListing(viewer, { storeSellerId: r.storeSeller, createdBy: r.p.createdBy }))) {
     return NextResponse.json({ ok: false, error: "forbidden: you can only change the status of listings you created" }, { status: 403 });
   }
-  if (restricted) {
-    const allowed = await sellerActivateStoreIds();
-    const off = rows.filter((r) => allowed.indexOf(String(r.sStoreId)) < 0)[0];
-    if (off) return NextResponse.json({ ok: false, error: `forbidden: ${off.storeName ?? "this store"} does not let sellers change listing status — ask an admin` }, { status: 403 });
-  }
 
   const results: { id: string; title: string; ok: boolean; status?: string; risk?: string; url?: string | null; error?: string }[] = [];
-  const osCache: Record<string, string | null> = {};
-  const onlineStore = async (cred: ShopifyCred): Promise<string | null> => {
-    const host = shopHost(cred);
-    if (!(host in osCache)) {
-      try { const l = await listPublications(cred); const os = l.filter((x) => x.name.trim().toLowerCase() === "online store")[0]; osCache[host] = os ? os.id : null; }
-      catch { osCache[host] = null; }
-    }
-    return osCache[host];
-  };
+  const onlineStore = onlineStoreFinder();
 
   for (const r of rows) {
     const fail = (error: string, risk?: string) => { results.push({ id: r.p.id, title: r.p.title, ok: false, error, ...(risk ? { risk } : {}) }); };
@@ -120,19 +107,12 @@ export async function POST(req: NextRequest) {
       await db.update(schema.shopifyProducts).set({ status: "ACTIVE" }).where(eq(schema.shopifyProducts.id, r.p.id));
       // Link storefront: sản phẩm chưa nằm trên Online Store thì đăng lên rồi đọc lại (lỗi ở bước này không huỷ việc đã Active).
       let url: string | null = r.p.onlineStoreUrl ?? null;
-      let note = "";
-      try {
-        let fresh = await fetchOneShopifyProduct(cred, gid);
-        if (fresh && !fresh.onlineStoreUrl) {
-          const os = await onlineStore(cred);
-          if (os) { await publishToPublications(cred, gid, [os]); fresh = await fetchOneShopifyProduct(cred, gid); }
-          else note = "Active, but the Online Store channel was not found — publish it in Shopify";
-        }
-        if (fresh) {
-          url = fresh.onlineStoreUrl ?? null;
-          await db.update(schema.shopifyProducts).set({ onlineStoreUrl: url, handle: fresh.handle || r.p.handle, status: fresh.status || "ACTIVE" }).where(eq(schema.shopifyProducts.id, r.p.id));
-        }
-      } catch (e) { note = "Active, but the store link could not be read yet: " + short(e); }
+      const link = await ensureStoreLink(cred, gid, onlineStore);
+      const note = link.note;
+      if (link.read) {
+        url = link.url;
+        await db.update(schema.shopifyProducts).set({ onlineStoreUrl: url, handle: link.handle || r.p.handle, status: link.status || "ACTIVE" }).where(eq(schema.shopifyProducts.id, r.p.id));
+      }
       results.push({ id: r.p.id, title: r.p.title, ok: true, status: "ACTIVE", url, ...(risk ? { risk } : {}), ...(note ? { error: note } : {}) });
     } catch (e) { fail(short(e)); }
   }

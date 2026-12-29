@@ -11,7 +11,7 @@ import { CloneCatalog } from "./store-clone";
 type Profile = { kit: string; brand: string; domain: string; company: string; address: string; email: string; phone: string; hours: string; state: string; aboutIntro: string };
 type Field = { key: keyof Profile; label: string; required: boolean; hint: string; multiline?: boolean };
 type Item = { key: string; label: string; kind: string; path: string };
-type LiveItem = { key: string; exists: boolean; id: string | null; chars: number; url: string | null };
+type LiveItem = { key: string; exists: boolean; id: string | null; chars: number; url: string | null; stale?: boolean; replaceable?: boolean };
 type Live = { shop: { name: string; domain: string; email: string } | null; scopes: string[] | null; missingScopes: string[]; items: LiveItem[]; errors: string[] };
 type Result = { key: string; label: string; status: "written" | "skipped" | "error"; detail: string };
 type Check = { key: string; group: string; label: string; hint: string; auto: boolean; done: boolean | null; detail: string; action?: "webhooks" | "publish" };
@@ -56,7 +56,13 @@ export function StoreKitModal({ storeId, close, flash }: { storeId: string; clos
 
   const liveOf = (live: Live | null, key: string) => (live ? live.items.filter((x) => x.key === key)[0] : undefined);
   // Mặc định chỉ tick mục store CHƯA có → publish lần đầu không đè gì.
-  const defaultSel = (s: State) => (s.live ? s.items.filter((it) => !liveOf(s.live, it.key)?.exists).map((it) => it.key) : []);
+  // v764 · thêm: MENU đang có nhưng link đã cũ so với bộ mẫu (vd thiếu Track Your Order) và thay được mà không cần ghi đè
+  // (FUSION từng publish, hoặc menu đầu trang còn mặc định) → cũng tick sẵn, để bấm Publish là link hiện ra.
+  const defaultSel = (s: State) => (s.live ? s.items.filter((it) => {
+    const lv = liveOf(s.live, it.key);
+    if (!lv?.exists) return true;
+    return !!lv.stale && (!!lv.replaceable || !!(s.published && s.published[it.key]));
+  }).map((it) => it.key) : []);
 
   const load = useCallback(() => {
     setLoadErr("");
@@ -230,7 +236,7 @@ export function StoreKitModal({ storeId, close, flash }: { storeId: string; clos
             {/* 2 · Publish */}
             <div ref={publishRef} className="card" style={{ padding: "14px 16px", marginBottom: 14 }}>
               <div style={h3}>2 · Publish to Shopify</div>
-              <p style={sub}>Policies go to Settings → Policies, pages to Online Store → Pages, and two footer menus are created with fixed handles (<b>fusion-policies</b>, <b>fusion-info</b>) so one master theme works on every store. Theme and logo are not touched.</p>
+              <p style={sub}>Policies go to Settings → Policies, pages to Online Store → Pages, and two footer menus are created with fixed handles (<b>fusion-policies</b>, <b>fusion-info</b>) so one master theme works on every store. The header menu (<b>main-menu</b>) is set to Home, About Us, Contact Us, Track Your Order while it is still Shopify&apos;s default; a menu you built yourself is only replaced with the switch below. When a page is published, the menus that link to it are refreshed in the same run. Theme and logo are not touched.</p>
               {st.live && st.live.missingScopes.length > 0 && (
                 <div style={note("warn")}>
                   The store&apos;s app is missing access: <b>{st.live.missingScopes.join(", ")}</b>. Add these scopes in the Shopify Dev Dashboard, release a new version of the app, then reopen this window.
@@ -246,7 +252,8 @@ export function StoreKitModal({ storeId, close, flash }: { storeId: string; clos
                 <tbody>
                   {st.items.map((it) => {
                     const lv = liveOf(st.live, it.key);
-                    const locked = !!lv?.exists && !overwrite && !own(it.key); // mục FUSION tự publish thì luôn chọn lại được
+                    const locked = !!lv?.exists && !overwrite && !own(it.key) && !lv?.replaceable; // mục FUSION tự publish (hoặc menu thay được) thì luôn chọn lại được
+                    const menuStale = it.kind === "menu" && !!lv?.exists && !!lv.stale;
                     const r = resOf(it.key);
                     return (
                       <tr key={it.key}>
@@ -255,7 +262,10 @@ export function StoreKitModal({ storeId, close, flash }: { storeId: string; clos
                         <td style={{ ...td, textTransform: "capitalize" }}>{it.kind}</td>
                         <td style={td}>
                           {!st.live ? <span style={{ color: "var(--muted)" }}>—</span>
+                            : menuStale && (own(it.key) || lv?.replaceable) ? <span style={{ color: "#8A5A00", fontWeight: 600 }}>Links out of date</span>
+                            : menuStale ? <span style={{ color: "#8A5A00", fontWeight: 600 }}>Custom menu</span>
                             : lv?.exists && own(it.key) ? <span style={{ color: "#2E7D46", fontWeight: 600 }}>Published by FUSION</span>
+                            : it.kind === "menu" && lv?.exists && lv.replaceable ? <span style={{ color: "#2E7D46", fontWeight: 600 }}>Up to date</span>
                             : lv?.exists ? <span style={{ color: "#8A5A00", fontWeight: 600 }}>{it.kind === "policy" ? `Has content (${lv.chars.toLocaleString()} chars)` : "Exists"}</span>
                             : <span style={{ color: "var(--muted)" }}>Empty</span>}
                         </td>
@@ -274,7 +284,7 @@ export function StoreKitModal({ storeId, close, flash }: { storeId: string; clos
               </table>
 
               <label style={{ display: "flex", alignItems: "center", gap: 8, fontSize: 12.5, marginBottom: 10 }}>
-                <input type="checkbox" checked={overwrite} onChange={(e) => { setOverwrite(e.target.checked); if (!e.target.checked) setSel((cur) => cur.filter((k) => !liveOf(st.live, k)?.exists || own(k))); }} />
+                <input type="checkbox" checked={overwrite} onChange={(e) => { setOverwrite(e.target.checked); if (!e.target.checked) setSel((cur) => cur.filter((k) => !liveOf(st.live, k)?.exists || own(k) || !!liveOf(st.live, k)?.replaceable)); }} />
                 <span>Allow replacing content FUSION did not write <span style={{ color: "var(--muted)" }}>(off = only empty items and items FUSION published)</span></span>
               </label>
 
