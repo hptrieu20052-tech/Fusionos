@@ -23,7 +23,7 @@ type Store = {
   woocommerce?: { storeUrl: string; hasKeys: boolean; lastSyncAt: string | null };
   amazon?: { region: string; marketplaceId: string; sellerId: string; lwaClientId: string; hasSecret: boolean; hasRefresh: boolean; configured: boolean; lastSyncAt: string | null };
 };
-type Opt = { id: string; name: string; inactive?: boolean }; // v746 · inactive = tài khoản leave/disabled
+type Opt = { id: string; name: string; inactive?: boolean; team?: string | null }; // v746 · inactive = tài khoản leave/disabled · v760 · team (thêm cả team vào store share)
 
 const MKS: [string, string][] = [["tiktok", "TikTok Shop"], ["amazon", "Amazon"], ["etsy", "Etsy"], ["shopify", "Shopify"], ["shopbase", "ShopBase"], ["woocommerce", "WooCommerce"], ["other", "Other"]];
 const CONNECT: [string, string][] = [["extension", "Chrome Extension"], ["api", "API"], ["excel", "Excel Import"]];
@@ -263,6 +263,15 @@ function EditStoreModal({ store, sellers, isSeller, close, reload, flash }: { st
   const canShare = !isSeller && (store.marketplace === "shopify" || store.marketplace === "shopbase" || store.marketplace === "woocommerce"); // v498 · Woo share được cho nhiều seller
   const [members, setMembers] = useState<string[]>(store.memberIds ?? []);
   const [memPick, setMemPick] = useState("");
+  // v760 · team còn người CHƯA có quyền trên store này (đếm seller đang hoạt động, trừ chủ store) → ô "+ Add team…".
+  const teamAdds: { name: string; add: number }[] = [];
+  for (let i = 0; i < sellers.length; i++) {
+    const x = sellers[i];
+    if (x.inactive || !x.team || x.id === f.sellerId || members.indexOf(x.id) >= 0) continue;
+    const hit = teamAdds.filter((tm) => tm.name === x.team)[0];
+    if (hit) hit.add++; else teamAdds.push({ name: x.team, add: 1 });
+  }
+  teamAdds.sort((a, b) => a.name.localeCompare(b.name));
   const [busy, setBusy] = useState(false);
   const [health, setHealth] = useState<{ ok: boolean; message: string } | null>(null);
   const [tok, setTok] = useState(store.ingestToken ?? "");
@@ -539,7 +548,11 @@ function EditStoreModal({ store, sellers, isSeller, close, reload, flash }: { st
       </div>
       {/* v458 · Share store cho nhiều seller cùng thấy + dùng (chỉ Shopify/ShopBase; lưu khi bấm Save) */}
       {canShare && (
-        <L label="Sellers with access (share store)">
+        // v760 · KHÔNG bọc khối này bằng <label> (component L): trình duyệt chuyển mọi cú click vào vùng trống / tiêu đề /
+        // tên chip của một <label> thành click vào control ĐẦU TIÊN bên trong — ở đây là nút × của seller đầu tiên,
+        // nên thêm seller thứ hai xong bấm lệch một chút là seller đầu bị gỡ ("không thêm được 2 seller").
+        <div style={{ display: "block", marginBottom: 12 }}>
+          <span style={{ fontSize: 12.5, fontWeight: 600, color: "var(--muted)", display: "block", marginBottom: 5 }}>Sellers with access (share store)</span>
           <div style={{ display: "flex", flexWrap: "wrap", gap: 6, alignItems: "center" }}>
             {members.map((id) => {
               const mem = sellers.find((x) => x.id === id);
@@ -547,19 +560,27 @@ function EditStoreModal({ store, sellers, isSeller, close, reload, flash }: { st
               return (
                 <span key={id} style={{ display: "inline-flex", alignItems: "center", gap: 6, background: "#EDF3FF", color: "#1D4ED8", borderRadius: 999, padding: "3px 6px 3px 10px", fontSize: 12, fontWeight: 700 }}>
                   {nm}
-                  <button onClick={() => setMembers((m) => m.filter((x) => x !== id))} title="Remove access"
+                  <button type="button" onClick={() => setMembers((m) => m.filter((x) => x !== id))} title="Remove access"
                     style={{ border: "none", background: "#DBE7FF", color: "#1D4ED8", borderRadius: 999, width: 16, height: 16, lineHeight: "14px", fontSize: 11, cursor: "pointer", padding: 0 }}>×</button>
                 </span>
               );
             })}
-            {!members.length && <span style={{ fontSize: 12, color: "var(--muted)" }}>Chỉ chủ store (Seller ở trên) và admin thấy store này</span>}
-            <select value={memPick} onChange={(e) => { const v = e.target.value; if (v && !members.includes(v)) setMembers((m) => [...m, v]); setMemPick(""); }}
+            {!members.length && <span style={{ fontSize: 12, color: "var(--muted)" }}>Only the store owner (Seller above) and admins can use this store</span>}
+            <select aria-label="Add seller" value={memPick} onChange={(e) => { const v = e.target.value; if (v && !members.includes(v)) setMembers((m) => m.concat([v])); setMemPick(""); }}
               style={{ ...inp, width: "auto", minWidth: 140, padding: "5px 8px", fontSize: 12 }}>
               <option value="">+ Add seller…</option>
               {sellers.filter((x) => !x.inactive && !members.includes(x.id) && x.id !== f.sellerId).map((x) => <option key={x.id} value={x.id}>{x.name}</option>)}
             </select>
+            {/* v760 · thêm CẢ TEAM một lần: mọi seller đang hoạt động của team đó (trừ chủ store và người đã có quyền). */}
+            {teamAdds.length > 0 && (
+              <select aria-label="Add team" value="" onChange={(e) => { const tm = e.target.value; if (!tm) return; const add = sellers.filter((x) => !x.inactive && x.team === tm && x.id !== f.sellerId).map((x) => x.id); setMembers((m) => m.concat(add.filter((id) => m.indexOf(id) < 0))); }}
+                style={{ ...inp, width: "auto", minWidth: 130, padding: "5px 8px", fontSize: 12 }}>
+                <option value="">+ Add team…</option>
+                {teamAdds.map((tm) => <option key={tm.name} value={tm.name}>{tm.name} (+{tm.add})</option>)}
+              </select>
+            )}
           </div>
-        </L>
+        </div>
       )}
       <L label={t("st.linkShop")}><input value={f.storeUrl} onChange={(e) => setF({ ...f, storeUrl: e.target.value })} placeholder="https://shop.tiktok.com/@yourshop" style={inp} /></L>
       <div className="m-stack-sm" style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 12 }}>

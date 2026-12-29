@@ -54,10 +54,11 @@ export async function GET(req: NextRequest) {
 
   // v746 · kèm cờ inactive (status leave/disabled): client ẩn khỏi các dropdown chọn seller,
   // nhưng vẫn tra được TÊN cho store cũ / chip share của người đã nghỉ (không hiện mã id).
-  const sellerRows = await db.select({ id: schema.users.id, name: schema.users.fullName, status: schema.users.status })
+  const sellerRows = await db.select({ id: schema.users.id, name: schema.users.fullName, status: schema.users.status, team: schema.users.team })
     .from(schema.users)
     .where(scopeIds ? and(eq(schema.users.role, "seller"), inArray(schema.users.id, scopeIds)) : eq(schema.users.role, "seller"));
-  const sellers = sellerRows.map((u) => ({ id: u.id, name: u.name, inactive: u.status === "leave" || u.status === "disabled" }));
+  // v760 · kèm team: modal Edit store thêm được CẢ TEAM vào "Sellers with access" bằng một lần chọn.
+  const sellers = sellerRows.map((u) => ({ id: u.id, name: u.name, inactive: u.status === "leave" || u.status === "disabled", team: (u.team ?? "").trim() || null }));
 
   return NextResponse.json({
     ok: true,
