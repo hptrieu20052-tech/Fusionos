@@ -85,20 +85,31 @@ export async function GET(req: NextRequest) {
   const EMPTY = Promise.resolve({ rows: [] as Record<string, unknown>[] });
 
   // ĐỢT 1 — mọi truy vấn KHÔNG phụ thuộc danh sách đơn chạy SONG SONG (bỏ waterfall, gồm cả 3 facet cascade).
-  const [totalR, rows, countRows, sellersR, storesRR, fulfillersRR, filterStoresR, filterFulfillersR, filterMktR, designersR] = await Promise.all([
+  // v771 · ô lọc Seller chỉ liệt kê seller CÓ ĐƠN trong bộ lọc hiện tại (khoảng ngày, store, kênh, supplier, design, ô
+  // tìm) — cùng luật "mỗi ô loại chính chiều của nó ra" với Store / Channel / Supplier. Trước đây liệt kê mọi tài khoản
+  // seller, kể cả tài khoản đã nghỉ và không có đơn nào → chọn vào chỉ ra trang trống. Seller đang được chọn luôn có
+  // trong danh sách (để ô chọn không tự nhảy về "All" khi đổi khoảng ngày).
+  const selSeller = !scopeIds && sp.get("sellerId") ? String(sp.get("sellerId")) : "";
+  const [totalR, rows, countRows, sellersR, storesRR, fulfillersRR, filterStoresR, filterFulfillersR, filterMktR, designersR, filterSellersR] = await Promise.all([
     db.execute(sql`SELECT count(*)::int t FROM orders o WHERE ${where}`),
     db.execute(sql`
       SELECT o.*, u.full_name AS seller_name, u.team AS seller_team, s.name AS store_name
       FROM orders o LEFT JOIN users u ON u.id = o.seller_id LEFT JOIN stores s ON s.id = o.store_id
       WHERE ${where} ORDER BY o.ordered_at DESC LIMIT ${show} OFFSET ${(page - 1) * show}`),
     db.execute(sql`SELECT o.status, count(*)::int c FROM orders o WHERE ${baseWhere} GROUP BY o.status`),
-    scopeIds ? EMPTY : db.execute(sql`SELECT id, full_name AS name FROM users WHERE role='seller' ORDER BY full_name`),
+    // v771 · danh sách seller cho hộp Create order / Import: chỉ tài khoản đang hoạt động (không gán đơn mới cho người đã nghỉ).
+    scopeIds ? EMPTY : db.execute(sql`SELECT id, full_name AS name FROM users WHERE role='seller' AND status='active' ORDER BY full_name`),
     db.execute(sql`SELECT id, name, marketplace FROM stores${storeFilter} ORDER BY name`),
     db.execute(sql`SELECT id, name FROM fulfillers ORDER BY name`),
     db.execute(sql`SELECT DISTINCT s.id, s.name, s.marketplace FROM orders o JOIN stores s ON s.id = o.store_id WHERE ${whereOf([cScope, cPlatform, cFulfiller, cDesign, cQ, cFrom, cTo])} ORDER BY s.name`),
     db.execute(sql`SELECT DISTINCT f.id, f.name FROM orders o JOIN fulfillment_orders fo ON (fo.order_id = o.id OR (fo.merged_order_ids IS NOT NULL AND fo.merged_order_ids @> jsonb_build_array(o.id::text))) JOIN fulfillers f ON f.id = fo.fulfiller_id WHERE ${whereOf([cScope, cStore, cPlatform, cDesign, cQ, cFrom, cTo])} ORDER BY f.name`),
     db.execute(sql`SELECT DISTINCT o.platform::text AS platform FROM orders o WHERE ${whereOf([cScope, cStore, cFulfiller, cDesign, cQ, cFrom, cTo])} AND o.platform IS NOT NULL ORDER BY o.platform::text`),
     db.execute(sql`SELECT id, full_name AS name, team FROM users WHERE role='designer' AND status='active' AND telegram_chat_id IS NOT NULL AND team IS NOT NULL ORDER BY full_name`),
+    scopeIds ? EMPTY : db.execute(sql`
+      SELECT u.id, u.full_name AS name FROM users u
+      WHERE u.id IN (SELECT DISTINCT o.seller_id FROM orders o WHERE ${whereOf([cStore, cPlatform, cFulfiller, cDesign, cQ, cFrom, cTo])} AND o.seller_id IS NOT NULL)
+        ${selSeller ? sql`OR u.id = ${selSeller}::uuid` : sql``}
+      ORDER BY u.full_name`),
   ]);
   const total = (totalR.rows[0] as { t: number }).t;
   const orders = rows.rows as Record<string, unknown>[];
@@ -107,6 +118,7 @@ export async function GET(req: NextRequest) {
   for (const r of countRows.rows as { status: string; c: number }[]) counts[r.status] = r.c;
   const sellers = sellersR.rows, storesR = storesRR.rows, fulfillersR = fulfillersRR.rows;
   const filterStores = filterStoresR.rows, filterFulfillers = filterFulfillersR.rows, filterMarketplaces = filterMktR.rows, designers = designersR.rows;
+  const filterSellers = filterSellersR.rows;
 
   // ĐỢT 2 — items phụ thuộc danh sách đơn (ids)
   const items = ids.length ? (await db.execute(sql`
@@ -148,7 +160,7 @@ export async function GET(req: NextRequest) {
                       : (suggestMap.get(i.id as string) ?? { suggests: [], custom: false, baseDesign: null })),
     })),
   }));
-  return NextResponse.json({ ok: true, total, page, show, counts, sellers, stores: storesR, fulfillers: fulfillersR, designers, filterStores, filterFulfillers, filterMarketplaces, orders: out });
+  return NextResponse.json({ ok: true, total, page, show, counts, sellers, stores: storesR, fulfillers: fulfillersR, designers, filterStores, filterFulfillers, filterMarketplaces, filterSellers, orders: out });
 }
 
 // POST /api/orders — tạo đơn tay

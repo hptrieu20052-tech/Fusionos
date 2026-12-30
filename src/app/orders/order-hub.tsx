@@ -141,7 +141,7 @@ function trackingUrl(carrier: string | null, num: string): string {
 
 export default function OrderHub({ canEdit = true, canPushFf = true, isAdmin = false, isSeller = false, canChangeStatus = false, canDuplicate = false }: { canEdit?: boolean; canPushFf?: boolean; ownOnly?: boolean; isAdmin?: boolean; isSeller?: boolean; canChangeStatus?: boolean; canDuplicate?: boolean }) {
   const searchParams = useSearchParams();
-  const [data, setData] = useState<{ orders: Order[]; counts: Record<string, number>; total: number; sellers: { id: string; name: string }[]; stores: Opt[]; fulfillers: { id: string; name: string }[]; designers?: { id: string; name: string; team: string | null }[]; filterStores?: Opt[]; filterFulfillers?: { id: string; name: string }[]; filterMarketplaces?: { platform: string }[] } | null>(null);
+  const [data, setData] = useState<{ orders: Order[]; counts: Record<string, number>; total: number; sellers: { id: string; name: string }[]; filterSellers?: { id: string; name: string }[]; stores: Opt[]; fulfillers: { id: string; name: string }[]; designers?: { id: string; name: string; team: string | null }[]; filterStores?: Opt[]; filterFulfillers?: { id: string; name: string }[]; filterMarketplaces?: { platform: string }[] } | null>(null);
   // Khởi tạo trạng thái ngay từ URL (?status=new) để chỉ gọi API 1 lần đúng bộ lọc, tránh race đè dữ liệu
   const [status, setStatus] = useState(() => {
     const s = searchParams.get("status");
@@ -361,13 +361,14 @@ export default function OrderHub({ canEdit = true, canPushFf = true, isAdmin = f
             <input placeholder={t("o.searchPlaceholder")} value={q}
               onChange={(e) => setQ(e.target.value)} onKeyDown={(e) => e.key === "Enter" && (setPage(1), load())} />
           </div>
-          {data.sellers.length > 0 && (
+          {/* v771 · ô Seller liệt kê filterSellers = seller có đơn trong bộ lọc hiện tại (API cũ chưa trả thì dùng danh sách đủ) */}
+          {(data.sellers.length > 0 || (data.filterSellers ?? []).length > 0) && (
             <div className="field">
               <label>{t("c.seller")}</label>
               {/* Đổi seller → xoá luôn Store/Marketplace/Supplier đang chọn để các ô sau co lại theo seller mới */}
               <select value={sellerId} onChange={(e) => { setSellerId(e.target.value); setStoreId(""); setPlatform(""); setFulfillerId(""); setPage(1); }}>
                 <option value="">{t("o.allWord")}</option>
-                {data.sellers.map((s) => <option key={s.id} value={s.id}>{s.name}</option>)}
+                {(data.filterSellers ?? data.sellers).map((s) => <option key={s.id} value={s.id}>{s.name}</option>)}
               </select>
             </div>
           )}
