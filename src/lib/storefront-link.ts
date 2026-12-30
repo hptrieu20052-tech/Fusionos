@@ -9,6 +9,8 @@ import { listCatalogs, listPublications, publishToPublications } from "@/lib/sho
 import { fetchOneShopifyProduct } from "@/lib/shopify-products";
 
 const short = (e: unknown) => String((e as Error)?.message ?? e).slice(0, 180);
+// Khoảng nghỉ giữa các lần đọc lại link (test đặt FUSION_LINK_WAIT_MS=1 cho nhanh).
+const LINK_WAIT_MS = Math.max(1, Number(process.env.FUSION_LINK_WAIT_MS) || 1500);
 
 export type StoreChannels = { all: { id: string; name: string }[]; onlineStore: string | null };
 
@@ -56,7 +58,14 @@ export async function ensureStoreLink(cred: ShopifyCred, gid: string, findChanne
       }
     }
     if (!ch.onlineStore) notes.push("Active, but the Online Store channel was not found — publish it in Shopify");
-    const fresh = await fetchOneShopifyProduct(cred, gid);
+    // v769 · đăng kênh xong Shopify cần một nhịp mới có link storefront — đọc lại vài lần (tối đa ~6 giây) thay vì
+    // lưu "chưa có link" rồi bắt người dùng tự lấy (seller không có nút Sync).
+    let fresh = await fetchOneShopifyProduct(cred, gid);
+    for (let i = 0; i < 4 && fresh && !fresh.onlineStoreUrl && ch.onlineStore && String(fresh.status || "").toUpperCase() === "ACTIVE"; i++) {
+      await new Promise((res) => setTimeout(res, LINK_WAIT_MS));
+      const again = await fetchOneShopifyProduct(cred, gid);
+      if (again) fresh = again;
+    }
     if (fresh) { out.read = true; out.url = fresh.onlineStoreUrl ?? null; out.handle = fresh.handle || ""; out.status = fresh.status || ""; }
   } catch (e) { notes.push("Active, but the store link could not be read yet: " + short(e)); }
   out.note = notes.join("; ");

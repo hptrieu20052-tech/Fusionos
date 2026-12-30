@@ -236,10 +236,12 @@ export default function ShopifyProductsClient({ stores, sellers, canEdit, isAdmi
   // v749 · STORE ĐANG XEM. Admin có từ 2 store Shopify trở lên: ô chọn store ở góc trên vừa LỌC danh sách
   // vừa là store để Sync (trước đây ô đó chỉ chọn store Sync, danh sách vẫn trộn mọi store). Mặc định mở
   // store đầu tiên; mở bằng link ?pid= thì để "All stores" kẻo listing được dẫn tới bị ẩn.
-  const storeCtx = isAdmin && stores.length > 1;
+  // v769 · seller có từ 2 store (của mình / được share) cũng có ô chọn store ở góc trên — danh sách store do server
+  // đưa xuống đã chỉ gồm store người đó được gắn. Seller mặc định xem "All stores" (như trước giờ), admin mặc định store đầu.
+  const storeCtx = stores.length > 1;
   const [sellerFilter, setSellerFilter] = useState("");
   const [storeFilter, setStoreFilter] = useState(() => {
-    if (!storeCtx) return "";
+    if (!storeCtx || !isAdmin) return "";
     if (typeof window !== "undefined") { try { if (new URLSearchParams(window.location.search).get("pid")) return ""; } catch { /* noop */ } }
     return stores[0]?.id ?? "";
   });
@@ -267,7 +269,9 @@ export default function ShopifyProductsClient({ stores, sellers, canEdit, isAdmi
   // "none" = không dùng template, còn lại = id template của store đang chọn.
   // v761 · template là TUỲ CHỌN (mặc định "none"): giá + options + product type gõ ngay trong hộp, như Add product của Shopify.
   // v762 · priceBy = option quyết định giá (vd "Size"), priceMap = giá riêng theo từng giá trị (khoá viết thường); trống = dùng Price chung.
-  const [newP, setNewP] = useState<{ storeId: string; templateId: string; title: string; description: string; tags: string; price: string; productType: string; opts: { name: string; values: string }[]; priceBy: string; priceMap: Record<string, string> } | null>(null);
+  const [newP, setNewP] = useState<{ storeId: string; templateId: string; title: string; description: string; tags: string; price: string; productType: string; opts: { name: string; values: string }[]; priceBy: string; priceMap: Record<string, string>; images: string[] } | null>(null);
+  // v769 · số ảnh đang tải lên trong hộp New product (khoá nút tạo cho tới khi xong).
+  const [newUp, setNewUp] = useState(0);
   // v761 · Copy listing: nhân một listing thành bản nháp mới (cùng store hoặc store khác mình có quyền).
   const [copyP, setCopyP] = useState<{ id: string; srcTitle: string; srcStoreId: string; title: string; storeId: string; images: boolean } | null>(null);
   const [newTpls, setNewTpls] = useState<{ id: string; name: string }[]>([]);
@@ -591,6 +595,18 @@ export default function ShopifyProductsClient({ stores, sellers, canEdit, isAdmi
   };
   const load = async () => { setLoading(true); try { const j = await fetch("/api/shopify-products").then((r) => r.json()); if (j.ok) setRows(j.rows); } catch { /* noop */ } setLoading(false); };
   useEffect(() => { load(); }, []);
+  // v769 · listing đang Active mà chưa có link storefront → tự đọc lại link từ Shopify (seller không có nút Sync).
+  // Chỉ đọc; mỗi listing thử một lần cho mỗi lần mở trang, tối đa 10 listing mỗi lượt.
+  const linkTried = useRef<Record<string, boolean>>({});
+  useEffect(() => {
+    const ids = rows.filter((r) => String(r.status).toUpperCase() === "ACTIVE" && !!r.gmcGroupId && !r.onlineStoreUrl && !linkTried.current[r.id]).slice(0, 10).map((r) => r.id);
+    if (!ids.length) return;
+    ids.forEach((id) => { linkTried.current[id] = true; });
+    postJSON("/api/shopify-products/refresh-link", { ids })
+      .then((j) => { if (j && j.ok && j.changed > 0) load(); })
+      .catch(() => { /* đọc link là phụ — lỗi không chặn bảng */ });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [rows]);
   // v525 · Deep-link từ Meta Ads Center: /shopify-products?adskit=1&campaignId=..&campaign=..&adsetId=..&adset=..
   useEffect(() => {
     try {
@@ -735,7 +751,7 @@ export default function ShopifyProductsClient({ stores, sellers, canEdit, isAdmi
   const openNew = () => {
     if (!stores.length) return flash("✗ No Shopify store available to you", false);
     const sid = (storeFilter && stores.some((st) => st.id === storeFilter)) ? storeFilter : stores[0].id;
-    setNewP({ storeId: sid, templateId: "none", title: "", description: "", tags: "", price: "", productType: "", opts: [{ name: "", values: "" }], priceBy: "", priceMap: {} });
+    setNewP({ storeId: sid, templateId: "none", title: "", description: "", tags: "", price: "", productType: "", opts: [{ name: "", values: "" }], priceBy: "", priceMap: {}, images: [] });
     loadNewTpls(sid);
   };
   // v761 · các dòng option đã gõ đủ tên + giá trị, và số variant chúng tạo ra (server chặn > 100).
@@ -749,27 +765,76 @@ export default function ShopifyProductsClient({ stores, sellers, canEdit, isAdmi
   const newPriceRow = (newP && newP.priceBy ? newOptRows.filter((o) => o.name.toLowerCase() === newP.priceBy.toLowerCase())[0] : undefined) ?? null;
   const newPrices: Record<string, string> = {};
   if (newP && newPriceRow) for (let i = 0; i < newPriceRow.values.length; i++) { const pv = (newP.priceMap[newPriceRow.values[i].toLowerCase()] ?? "").trim(); if (pv) newPrices[newPriceRow.values[i]] = pv; }
-  const createProduct = async () => {
+  // v769 · ảnh ngay trong hộp New product — cùng API tải ảnh với màn Edit. Có ảnh + giá là bấm Publish được luôn.
+  const uploadNewImgs = async (files: FileList | File[] | null | undefined) => {
+    const list = (files ? Array.from(files) : []).filter((f) => f && f.type.startsWith("image/"));
+    if (!list.length) return;
+    setNewUp((n) => n + list.length);
+    let failed = 0;
+    for (const file of list) {
+      try {
+        const fd = new FormData(); fd.append("file", file);
+        const j = await fetch("/api/product-image/upload", { method: "POST", body: fd }).then((r) => r.json());
+        if (j.ok && j.url) setNewP((p) => (p && p.images.length < 20 && p.images.indexOf(String(j.url)) < 0 ? { ...p, images: [...p.images, String(j.url)] } : p));
+        else failed++;
+      } catch { failed++; }
+      setNewUp((n) => Math.max(0, n - 1));
+    }
+    if (failed) flash(`✗ ${failed} photo${failed > 1 ? "s" : ""} could not be uploaded`, false);
+  };
+  // Thiếu gì để Publish ngay từ hộp tạo (bản nháp thì chỉ cần title).
+  const newPubMissing: string[] = [];
+  if (newP) {
+    const noTplNow = !newP.templateId || newP.templateId === "none";
+    if (!newP.title.trim()) newPubMissing.push("a title");
+    if (!newP.images.length) newPubMissing.push("at least one photo");
+    if (noTplNow) {
+      const base = parseFloat(newP.price.replace(/[$\s]/g, "").replace(",", "."));
+      const allPriced = !!newPriceRow && newPriceRow.values.every((v) => parseFloat(String(newPrices[v] ?? "").replace(",", ".")) > 0);
+      if (!(base > 0) && !allPriced) newPubMissing.push("a price");
+    }
+  }
+  // publish = true: tạo → Push lên Shopify → bật Active (đăng mọi kênh bán + lấy link) trong một lần bấm.
+  const createProduct = async (publish = false) => {
     if (!newP) return;
     const title = newP.title.replace(/\s+/g, " ").trim();
     if (!title) return flash("✗ Title is required", false);
     const noTpl = !newP.templateId || newP.templateId === "none";
     if (noTpl && newVariantCount > 100) return flash(`✗ These options make ${newVariantCount} variants — up to 100 per listing. Remove some values.`, false);
+    if (publish && newPubMissing.length) return flash("✗ To publish now, add " + newPubMissing.join(", "), false);
     setBusy(true);
     try {
       const j = await postJSON("/api/shopify-products/create", {
         storeId: newP.storeId, title, templateId: noTpl ? "" : newP.templateId,
-        description: newP.description, tags: newP.tags,
+        description: newP.description, tags: newP.tags, images: newP.images,
         ...(noTpl ? { price: newP.price, options: newOptRows, productType: newP.productType } : {}),
         ...(noTpl && newPriceRow && Object.keys(newPrices).length ? { priceBy: newPriceRow.name, prices: newPrices } : {}),
       });
-      if (j.ok && j.id) {
-        setNewP(null);
-        flash("✓ Draft created — add photos and check prices, then Save and Push");
+      if (!(j.ok && j.id)) { flash("✗ " + (j.error ?? "Create failed"), false); setBusy(false); return; }
+      const id = String(j.id);
+      setNewP(null);
+      if (!publish) {
+        flash(newP.images.length ? "✓ Draft created — check prices and options, then Publish or Save draft" : "✓ Draft created — add photos and check prices, then Publish or Save draft");
         load();
-        openEdit(String(j.id));
-      } else flash("✗ " + (j.error ?? "Create failed"), false);
-    } catch (e) { flash("✗ " + String((e as Error)?.message ?? "Network error"), false); }
+        openEdit(id);
+        setBusy(false);
+        return;
+      }
+      flash("Created. Pushing to Shopify…");
+      const pj = await postJSON("/api/shopify-products/push", { ids: [id] });
+      const pr = ((pj.results ?? []) as { ok: boolean; error?: string }[])[0];
+      if (!pr || !pr.ok) {
+        flash("✗ Saved as a draft, but not published — the push failed: " + (pr?.error ?? pj.error ?? "unknown error"), false);
+        await load(); openEdit(id); setBusy(false); return;
+      }
+      const pushWarn = String(pr.error ?? "").replace(/^partial:\s*/, "");
+      flash("Pushed. Activating…");
+      const sj = await postJSON("/api/shopify-products/set-status", { ids: [id], status: "ACTIVE" });
+      const one = ((sj.results ?? []) as { ok: boolean; error?: string; url?: string | null }[])[0];
+      if (one && one.ok) flash(`${pushWarn ? "⚠" : "✓"} Published — the listing is Active${one.url ? " · its link is on the row (link icon)" : ""}${one.error ? " · " + one.error : ""}${pushWarn ? " · " + pushWarn : ""}`, !pushWarn);
+      else { flash("✗ Pushed to Shopify as a draft, but not activated: " + (one?.error ?? sj.error ?? "unknown error"), false); await load(); openEdit(id); setBusy(false); return; }
+      await load();
+    } catch (e) { flash("✗ " + String((e as Error)?.message ?? "Network error"), false); load(); }
     setBusy(false);
   };
   // v763 · SELLER tự bật Active / đưa về Draft. Bật Active: bản nháp chưa lên Shopify hoặc còn sửa chưa Push thì Push trước,
@@ -2103,18 +2168,21 @@ export default function ShopifyProductsClient({ stores, sellers, canEdit, isAdmi
         <div style={{ flex: 1 }}>
           <div style={{ fontSize: 19, fontWeight: 800 }}>Manage Products · Shopify</div>
         </div>
-        {/* v631 · seller: trang chỉ-của-mình, chỉ sửa ảnh + custom options — Sync là việc của admin */}
         {/* v756 · tạo listing TỪ ĐẦU (sách, lịch, pijama… không có nguồn Etsy / Woo) — admin và seller.
             Seller chọn được store của mình và store được share. */}
         {canEdit && stores.length > 0 && <button disabled={busy} onClick={openNew} title="Create a new draft listing from scratch — add photos and prices, then Push to Shopify" style={{ ...ghost, padding: "9px 14px" }}>+ New product</button>}
-        {canEdit && isAdmin && (
+        {/* v769 · seller cũng có ô chọn store (khi được gắn từ 2 store) và nút Sync (user: "bổ sung nút sync cho seller";
+            server /sync vốn chỉ cho store của mình hoặc được share). Người chỉ-xem không có Sync. */}
+        {stores.length > 0 && ((canEdit && isAdmin) || stores.length > 1 || canEdit) && (
           <span style={{ display: "inline-flex", gap: 8, alignItems: "center" }}>
-            <select value={storeFilter} onChange={(e) => setStoreFilter(e.target.value)} title="Store shown in the list and used by Sync" style={{ ...ctl, maxWidth: 170 }}>
+            {((canEdit && isAdmin) || stores.length > 1) && (
+            <select value={storeFilter} onChange={(e) => setStoreFilter(e.target.value)} title="Store shown in the list and used by Sync" aria-label="Store" style={{ ...ctl, maxWidth: 170 }}>
               {stores.length === 0 && <option value="">No Shopify store</option>}
               {stores.map((s) => <option key={s.id} value={s.id}>{s.name}</option>)}
               {stores.length > 1 && <option value="">All stores</option>}
             </select>
-            <button disabled={busy} onClick={doSync} style={{ ...pill(SHOP_GREEN, "#fff"), opacity: busy ? .6 : 1 }}>⟳ Sync from Shopify</button>
+            )}
+            {canEdit && <button disabled={busy} onClick={doSync} title="Read this store again from Shopify: status, store links and edits made in Shopify. Listings with edits not pushed yet keep your version." style={{ ...pill(SHOP_GREEN, "#fff"), opacity: busy ? .6 : 1 }}>⟳ Sync from Shopify</button>}
           </span>
         )}
         {!isAdmin && <span style={{ fontSize: 11.5, fontWeight: 700, color: "#1F6F45", background: "#E9F7EF", borderRadius: 999, padding: "4px 12px" }}>Your listings · edit images, custom options, price & variants</span>}
@@ -2651,6 +2719,25 @@ export default function ShopifyProductsClient({ stores, sellers, canEdit, isAdmi
             </div>
             <label style={lab}>Title <span style={{ fontWeight: 700, color: newP.title.length > 255 ? "var(--red)" : "var(--muted)" }}>({newP.title.length}/255)</span></label>
             <input value={newP.title} autoFocus maxLength={255} disabled={busy} onChange={(e) => setNewP({ ...newP, title: e.target.value })} placeholder="Product title customers will see" style={{ ...ctl, width: "100%", marginBottom: 12 }} />
+            {/* v769 · ảnh ngay trong hộp tạo — có ảnh thì Publish được luôn, không cần sang màn Edit */}
+            <label style={lab}>Photos <span style={{ fontWeight: 600, color: "var(--muted)" }}>{newP.images.length ? `(${newP.images.length})` : "(needed to publish now)"}</span></label>
+            <div style={{ display: "flex", flexWrap: "wrap", gap: 8, marginBottom: 12 }}>
+              {newP.images.map((src, i) => (
+                <div key={src} style={{ position: "relative", width: 72, height: 72, borderRadius: 10, overflow: "hidden", border: "1px solid var(--line)", background: "#F7F9FC" }}>
+                  {/* eslint-disable-next-line @next/next/no-img-element */}
+                  <img src={src} alt="" style={{ width: "100%", height: "100%", objectFit: "cover", display: "block" }} />
+                  {i === 0 && <span style={{ position: "absolute", left: 0, right: 0, bottom: 0, fontSize: 9, fontWeight: 800, background: "rgba(0,0,0,.62)", color: "#fff", padding: "1px 0", textAlign: "center", pointerEvents: "none" }}>MAIN</span>}
+                  <button type="button" title="Remove photo" aria-label="Remove photo" disabled={busy} onClick={() => setNewP({ ...newP, images: newP.images.filter((x) => x !== src) })}
+                    style={{ position: "absolute", top: 3, right: 3, border: "none", background: "rgba(0,0,0,.6)", color: "#fff", borderRadius: 6, width: 18, height: 18, fontSize: 11, lineHeight: "18px", padding: 0, cursor: "pointer" }}>×</button>
+                </div>
+              ))}
+              {newP.images.length < 20 && (
+                <label style={{ width: 72, height: 72, borderRadius: 10, border: `1.5px dashed ${SHOP_GREEN}88`, background: "#fff", display: "flex", flexDirection: "column", alignItems: "center", justifyContent: "center", gap: 1, color: SHOP_GREEN, fontSize: 10.5, fontWeight: 700, cursor: busy ? "default" : "pointer", opacity: busy ? .6 : 1, textAlign: "center" }}>
+                  <span style={{ fontSize: 19, lineHeight: 1 }}>+</span>{newUp > 0 ? "Uploading…" : "Add photos"}
+                  <input type="file" accept="image/*" multiple hidden disabled={busy} aria-label="Add photos" onChange={(e) => { uploadNewImgs(e.target.files); e.currentTarget.value = ""; }} />
+                </label>
+              )}
+            </div>
             {newP.templateId === "none" && (<>
               <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 10, marginBottom: 12 }} className="m-stack-sm">
                 <div>
@@ -2706,13 +2793,21 @@ export default function ShopifyProductsClient({ stores, sellers, canEdit, isAdmi
             <input value={newP.tags} disabled={busy} onChange={(e) => setNewP({ ...newP, tags: e.target.value })} placeholder="christmas, family, pajamas" style={{ ...ctl, width: "100%", marginBottom: 12 }} />
             <div style={{ fontSize: 12.5, color: "var(--muted)", lineHeight: 1.55 }}>
               {newP.templateId === "none"
-                ? "Next screen: add photos, check prices and custom options, then choose Publish (goes live on the store) or Save draft. For the next product, use Copy listing on this one."
-                : "Options, variants, prices and custom options come from the template. The draft is saved in FUSION only: add photos in the next screen, then Save and Push to create it on Shopify as a draft."}
+                ? "Create draft opens the next screen for per-variant prices and custom options. Publish creates the listing, pushes it to Shopify and sets it Active on every sales channel of the store right away. For the next product, use Copy listing on this one."
+                : "Options, variants, prices and custom options come from the template. Create draft opens the next screen; Publish pushes the listing to Shopify and sets it Active right away."}
             </div>
-            <div style={{ display: "flex", justifyContent: "flex-end", gap: 8, marginTop: 16 }}>
+            <div style={{ display: "flex", justifyContent: "flex-end", alignItems: "center", gap: 8, marginTop: 16, flexWrap: "wrap" }}>
               <button onClick={() => setNewP(null)} disabled={busy} style={ghost}>Cancel</button>
-              <button onClick={createProduct} disabled={busy || !newP.title.trim() || (newP.templateId === "none" && newVariantCount > 100)} style={{ ...pill(SHOP_GREEN, "#fff"), opacity: busy || !newP.title.trim() || (newP.templateId === "none" && newVariantCount > 100) ? .55 : 1 }}>{busy ? "Creating…" : "Create draft"}</button>
+              {(() => {
+                const blocked = busy || newUp > 0 || !newP.title.trim() || (newP.templateId === "none" && newVariantCount > 100);
+                const noPub = blocked || newPubMissing.length > 0;
+                return (<>
+                  <button onClick={() => createProduct(false)} disabled={blocked} title="Save it in FUSION as a draft and open the next screen" style={{ ...ghost, opacity: blocked ? .55 : 1 }}>{busy ? "Working…" : "Create draft"}</button>
+                  <button onClick={() => createProduct(true)} disabled={noPub} title={newPubMissing.length ? "To publish now, add " + newPubMissing.join(", ") : "Create the listing, push it to Shopify and set it Active"} style={{ ...pill(SHOP_GREEN, "#fff"), opacity: noPub ? .55 : 1 }}>{busy ? "Working…" : "Publish"}</button>
+                </>);
+              })()}
             </div>
+            {newPubMissing.length > 0 && <div style={{ fontSize: 12, color: "var(--muted)", textAlign: "right", marginTop: 6 }}>To publish right away, add {newPubMissing.join(", ")}.</div>}
           </div>
         </div>
       )}

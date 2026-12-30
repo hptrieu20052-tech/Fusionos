@@ -29,6 +29,7 @@ const UUID = /^[0-9a-f-]{36}$/i;
  *    Có template thì ba ô này bị bỏ qua (theo template).
  *  - v762 · priceBy + prices: giá THEO MỘT option (vd priceBy "Size", prices { "2XL": "23.99" }) — variant có giá trị
  *    đó lấy giá riêng, còn lại dùng `price`. Chỉ áp khi không dùng template.
+ *  - v769 · images: URL ảnh đã tải lên (POST /api/product-image/upload) — bản nháp có ảnh ngay, Publish được từ hộp tạo.
  */
 export async function POST(req: NextRequest) {
   const session = await getSession();
@@ -77,6 +78,14 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({ ok: false, error: `These options make ${comboCount(optRows)} variants — FUSION handles up to 100 per listing. Remove some values.` }, { status: 400 });
   }
   const ownType = String(b?.productType ?? "").replace(/\s+/g, " ").trim().slice(0, 255);
+  // v769 · ảnh tải lên ngay trong hộp New product (để bấm Publish được luôn): chỉ nhận URL http(s), bỏ trùng, tối đa 20.
+  const newImages: { id: string; src: string; altText: string; position: number }[] = [];
+  const rawImgs: unknown[] = Array.isArray(b?.images) ? b.images : [];
+  for (let i = 0; i < rawImgs.length && newImages.length < 20; i++) {
+    const src = String(rawImgs[i] ?? "").trim();
+    if (!/^https?:\/\//i.test(src) || src.length > 2000 || newImages.some((x) => x.src === src)) continue;
+    newImages.push({ id: "", src, altText: "", position: newImages.length + 1 });
+  }
   const built = tpl ? draftFromTemplate(tpl as unknown as Template) : draftFromOptions(optRows, b?.price);
   // v762 · giá theo một option (Size / Color / …) gõ ngay trong hộp New product.
   if (!tpl && optRows.length) built.variants = applyOptionPrices(built.variants, b?.priceBy, b?.prices).variants;
@@ -91,7 +100,7 @@ export async function POST(req: NextRequest) {
     status: "DRAFT",
     options: built.options,
     variants: built.variants,
-    images: [],
+    images: newImages,
     personalization: null,                 // NULL = ăn theo template (Push lần đầu ghi bộ của template)
     templateId: templateId || null,
     createdBy: session.sub,
