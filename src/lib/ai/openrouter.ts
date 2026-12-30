@@ -3,7 +3,10 @@
 import { getPrompt } from "@/lib/ai/prompt-store"; // system prompt Book Studio: admin ghi đè qua Manager Prompts
 const OR_CHAT = "https://openrouter.ai/api/v1/chat/completions";
 const KEY = () => (process.env.OPENROUTER_API_KEY ?? "").trim();
-const TEXT_MODEL = () => (process.env.OPENROUTER_TEXT_MODEL ?? "anthropic/claude-3.5-sonnet").trim();
+// v768 · mặc định cũ "anthropic/claude-3.5-sonnet" đã bị OpenRouter gỡ (HTTP 404 "no longer available… no provider
+// serves this model anymore") → mọi chỗ gọi AI không chọn model đều hỏng. Đổi sang model đang có (đọc từ
+// openrouter.ai/api/v1/models ngày 29-12-2026: nhận chữ + ảnh, $2 / $10 mỗi triệu token).
+const TEXT_MODEL = () => (process.env.OPENROUTER_TEXT_MODEL ?? "anthropic/claude-sonnet-5.6").trim();
 
 // Dọn ký tự "rác Unicode" trước khi nhét vào JSON gửi OpenRouter. Nguồn dữ liệu (title/mô tả Etsy…)
 // có thể chứa emoji bị đứt đôi (lone surrogate) — hoặc do slice() cắt trúng giữa cặp surrogate.
@@ -68,7 +71,14 @@ export async function orChatJSON<T>(system: string, user: string, opts?: { model
     throw new Error("Lỗi gọi OpenRouter: " + m.slice(0, 160));
   }
   const text = await res.text();
-  if (!res.ok) throw new Error(`OpenRouter HTTP ${res.status}: ${text.slice(0, 300)}`);
+  if (!res.ok) {
+    // v768 · model bị gỡ khỏi OpenRouter → nói thẳng phải làm gì thay vì chỉ in JSON lỗi.
+    if (res.status === 404 && /no longer available|no provider serves|No endpoints found|not a valid model/i.test(text)) {
+      const used = opts?.model ?? TEXT_MODEL();
+      throw new Error(`The AI model "${used}" is no longer available on OpenRouter. ${opts?.model ? "Pick another model in the model list." : "Set OPENROUTER_TEXT_MODEL in Vercel to a model that exists (openrouter.ai/models), then redeploy."}`);
+    }
+    throw new Error(`OpenRouter HTTP ${res.status}: ${text.slice(0, 300)}`);
+  }
   let data: { choices?: { message?: { content?: string } }[] };
   try { data = JSON.parse(text); } catch { throw new Error("OpenRouter trả về không phải JSON."); }
   const content = data?.choices?.[0]?.message?.content;

@@ -8,7 +8,6 @@ import { shopHost, type ShopifyCred } from "@/lib/shopify";
 import { setProductStatus } from "@/lib/shopify-bulk";
 import { channelFinder, ensureStoreLink } from "@/lib/storefront-link";
 import { hitsSummary, type PolicyHit } from "@/lib/policy-scan";
-import { auditIsFresh, auditListing } from "@/lib/policy-audit";
 import { canEditListing } from "@/lib/listing-access";
 
 export const dynamic = "force-dynamic";
@@ -32,9 +31,8 @@ const short = (e: unknown) => String((e as Error)?.message ?? e).slice(0, 220);
  * Cổng khi SELLER bật ACTIVE (theo thứ tự, lỗi nào báo lỗi đó, không bật):
  *   1. Listing đã lên Shopify (có GID) — chưa thì Push trước.
  *   2. Có ít nhất 1 ảnh, và mọi variant có giá > 0.
- *   3. AI POLICY CHECK: chưa soi, hoặc listing đã sửa sau lần soi → soi lại ngay tại đây (ảnh + chữ). Kết quả HIGH
- *      (thương hiệu, nhân vật có bản quyền, tên / hình người nổi tiếng…) → CHẶN, chỉ admin quyết định được.
- *      Không chạy được policy check → cũng chặn (không bật "mù").
+ *   3. v768 · KHÔNG còn chạy AI policy check ở đây. Chỉ chặn khi listing ĐÃ mang cờ HIGH từ một lần soi trước
+ *      (admin chạy AI policy check ở More actions) — cùng luật với /push. Listing chưa soi → bật thẳng.
  * Bật xong: đăng sản phẩm lên TẤT CẢ kênh bán của store (v766 — Online Store, Shop, Google & YouTube…) và đọc lại link
  * storefront — nút Copy link có ngay.
  */
@@ -46,7 +44,6 @@ export async function POST(req: NextRequest) {
   if (status !== "ACTIVE" && status !== "DRAFT") return NextResponse.json({ ok: false, error: "status must be ACTIVE or DRAFT" }, { status: 400 });
   const ids = Array.from(new Set((Array.isArray(b?.ids) ? b.ids : []).map(String).filter((x: string) => UUID.test(x)))).slice(0, MAX_IDS) as string[];
   if (!ids.length) return NextResponse.json({ ok: false, error: "ids required" }, { status: 400 });
-  const deadline = Date.now() + 280_000;
 
   const rows = await db.select({ p: schema.shopifyProducts, cred: schema.stores.apiCredentials, storeSeller: schema.stores.sellerId, sStoreId: schema.stores.id, storeName: schema.stores.name, mk: schema.stores.marketplace })
     .from(schema.shopifyProducts).leftJoin(schema.stores, eq(schema.stores.id, schema.shopifyProducts.storeId))
@@ -80,27 +77,18 @@ export async function POST(req: NextRequest) {
       }
       // ---- ACTIVE
       if (!gid) { fail("Push this listing to Shopify first, then set it Active"); continue; }
-      let risk = String(r.p.policyRisk ?? "");
+      const risk = String(r.p.policyRisk ?? "");
       if (restricted) {
         const imgs = (Array.isArray(r.p.images) ? r.p.images : []) as { src?: string }[];
         if (!imgs.some((im) => /^https?:\/\//i.test(String(im?.src ?? "")))) { fail("Add at least one photo before setting it Active"); continue; }
         const vars = (Array.isArray(r.p.variants) ? r.p.variants : []) as { price?: string }[];
         if (!vars.length || vars.some((v) => !(parseFloat(String(v?.price ?? "0")) > 0))) { fail("Every variant needs a price above 0 before it can be Active"); continue; }
-        let hits = (Array.isArray(r.p.policyHits) ? r.p.policyHits : []) as PolicyHit[];
-        if (!auditIsFresh({ policyRisk: r.p.policyRisk, policyCheckedAt: r.p.policyCheckedAt, updatedAt: r.p.updatedAt })) {
-          try {
-            const a = await auditListing({
-              id: r.p.id, title: r.p.title, bodyHtml: r.p.bodyHtml, tags: r.p.tags, images: r.p.images, seoTitle: r.p.seoTitle, seoDescription: r.p.seoDescription,
-              feedTitle: r.p.feedTitle, feedDescription: r.p.feedDescription, productType: r.p.productType, vendor: r.p.vendor,
-            }, { timeoutMs: Math.max(8000, deadline - Date.now() - 20000) });
-            risk = a.risk; hits = a.findings;
-          } catch (e) {
-            fail("The policy check could not run, so the listing was not activated — try again, or ask an admin (" + short(e) + ")");
-            continue;
-          }
-        }
+        // v768 · KHÔNG chạy AI policy check lúc bật Active nữa (user: "Bỏ qua bước check policy đi" — bước này còn làm
+        // seller kẹt hẳn khi model AI không gọi được). Chỉ còn dùng kết quả ĐÃ LƯU: listing từng bị một lần soi trước
+        // đó gắn HIGH thì seller vẫn không bật được (cùng luật với /push từ v179); listing chưa soi thì bật thẳng.
+        const hits = (Array.isArray(r.p.policyHits) ? r.p.policyHits : []) as PolicyHit[];
         if (risk === "high") {
-          fail("BLOCKED — the policy check found HIGH risk: " + (hitsSummary(hits) || "see the risk details on the listing") + ". Fix the listing and try again; only an admin can activate it as it is.", "high");
+          fail("BLOCKED — this listing was flagged HIGH risk by an earlier policy check: " + (hitsSummary(hits) || "see the risk details on the listing") + ". Only an admin can activate it as it is.", "high");
           continue;
         }
       }

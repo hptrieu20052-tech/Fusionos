@@ -580,7 +580,15 @@ export default function ShopifyProductsClient({ stores, sellers, canEdit, isAdmi
   const confirm = useConfirm();
   const askPrompt = usePrompt();
 
-  const flash = (text: string, ok = true) => { setMsg({ text, ok }); setTimeout(() => setMsg(null), 5000); };
+  // v768 · mỗi thông báo có đồng hồ RIÊNG, thông báo mới huỷ đồng hồ của thông báo cũ. Trước đây đồng hồ cũ vẫn chạy và
+  // xoá luôn thông báo mới: chuỗi "Saved. Pushing…" → "✓ Published" kéo dài gần 5 giây là kết quả vừa hiện đã biến mất.
+  // Thông báo lỗi giữ 10 giây (thường dài, cần đọc), thông báo thường 5 giây như cũ.
+  const flashTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const flash = (text: string, ok = true) => {
+    setMsg({ text, ok });
+    if (flashTimer.current) clearTimeout(flashTimer.current);
+    flashTimer.current = setTimeout(() => { flashTimer.current = null; setMsg(null); }, ok ? 5000 : 10000);
+  };
   const load = async () => { setLoading(true); try { const j = await fetch("/api/shopify-products").then((r) => r.json()); if (j.ok) setRows(j.rows); } catch { /* noop */ } setLoading(false); };
   useEffect(() => { load(); }, []);
   // v525 · Deep-link từ Meta Ads Center: /shopify-products?adskit=1&campaignId=..&campaign=..&adsetId=..&adset=..
@@ -768,7 +776,7 @@ export default function ShopifyProductsClient({ stores, sellers, canEdit, isAdmi
   // rồi server soi policy (có thể mất tới ~1 phút) và bật. Lỗi ở bước nào báo đúng bước đó.
   const setListingStatus = async (r: Row, status: "ACTIVE" | "DRAFT") => {
     const yes = await confirm(status === "ACTIVE"
-      ? { title: "Set Active", message: `"${r.title}" will be visible to customers on ${r.storeName ?? "the store"}. ${isAdmin ? "It is pushed to Shopify first if it has changes that are not there yet." : "It is checked against policy first; this can take up to a minute."} It goes on every sales channel of the store.`, confirmText: "Set Active" }
+      ? { title: "Set Active", message: `"${r.title}" will be visible to customers on ${r.storeName ?? "the store"}. ${isAdmin ? "It is pushed to Shopify first if it has changes that are not there yet." : "It is pushed to Shopify first if needed."} It goes on every sales channel of the store.`, confirmText: "Set Active" }
       : { title: "Set Draft", message: `"${r.title}" will be hidden from customers on ${r.storeName ?? "the store"}. You can set it Active again later.`, confirmText: "Set Draft" });
     if (!yes) return;
     // v765 · admin cũng dùng nút này: listing bị AI policy gắn HIGH thì hỏi lại đúng như lúc Push (admin quyết định cuối).
@@ -782,7 +790,7 @@ export default function ShopifyProductsClient({ stores, sellers, canEdit, isAdmi
         const pr = ((pj.results ?? []) as { ok: boolean; error?: string }[])[0];
         if (!pr || !pr.ok) { flash("✗ Not activated — the push failed: " + (pr?.error ?? pj.error ?? "unknown error"), false); await load(); setBusy(false); return; }
       }
-      if (status === "ACTIVE") flash("Checking policy and activating…");
+      if (status === "ACTIVE") flash("Activating…");
       const j = await postJSON("/api/shopify-products/set-status", { ids: [r.id], status });
       const one = ((j.results ?? []) as { ok: boolean; error?: string; url?: string | null }[])[0];
       if (one && one.ok) flash(status === "ACTIVE" ? `✓ Active${one.url ? " — use the link icon to copy its link" : ""}${one.error ? " · " + one.error : ""}` : "✓ Set to Draft");
@@ -927,7 +935,7 @@ export default function ShopifyProductsClient({ stores, sellers, canEdit, isAdmi
         if (!pr || !pr.ok) { flash("✗ Saved, but not published — the push failed: " + (pr?.error ?? pj.error ?? "unknown error") + persWarn, false); setEditId(null); setBusy(false); load(); return; }
         const pushWarn = String(pr.error ?? "").replace(/^partial:\s*/, "");
         if (!persProblem) { try { await postJSON("/api/shopify-products/push-personalization", { ids: [edit.id] }); } catch { /* đẩy lại được ở lần Save sau */ } }
-        flash("Pushed. Checking policy and activating…");
+        flash("Pushed. Activating…");
         const sj = await postJSON("/api/shopify-products/set-status", { ids: [edit.id], status: "ACTIVE" });
         const one = ((sj.results ?? []) as { ok: boolean; error?: string; url?: string | null }[])[0];
         if (one && one.ok) flash(`${pushWarn ? "⚠" : "✓"} Published — the listing is Active${one.error ? " · " + one.error : ""}${pushWarn ? " · " + pushWarn : ""}` + persWarn, !pushWarn);
@@ -2531,7 +2539,7 @@ export default function ShopifyProductsClient({ stores, sellers, canEdit, isAdmi
                     <div style={{ marginTop: 6 }}>
                       {String(r.status).toUpperCase() === "ACTIVE"
                         ? <button onClick={() => setListingStatus(r, "DRAFT")} disabled={busy} title="Hide this listing from the store (back to Draft)" style={{ ...linkBtn("var(--muted)"), fontSize: 11.5 }}>Set Draft</button>
-                        : <button onClick={() => setListingStatus(r, "ACTIVE")} disabled={busy} title="Make this listing visible on the store. It is pushed first if needed, then checked against policy." style={{ ...linkBtn(SHOP_GREEN), fontSize: 11.5 }}>Set Active</button>}
+                        : <button onClick={() => setListingStatus(r, "ACTIVE")} disabled={busy} title="Make this listing visible on the store. It is pushed first if needed." style={{ ...linkBtn(SHOP_GREEN), fontSize: 11.5 }}>Set Active</button>}
                     </div>
                   )}
                 </td>
