@@ -42,7 +42,7 @@ export async function GET() {
     // v532 · kèm name + campaign_id/adset_id — để UI dựng CẤU TRÚC ad set/ads cho campaign mới chưa chi tiêu.
     const [camps, adsets, ads, acct] = await Promise.all([
       fbList(`${G}/${act}/campaigns?fields=id,name,status,daily_budget&limit=200`, token),
-      fbList(`${G}/${act}/adsets?fields=id,name,campaign_id,status,effective_status,daily_budget&limit=200`, token),
+      fbList(`${G}/${act}/adsets?fields=id,name,campaign_id,status,effective_status,daily_budget,created_time&limit=200`, token),
       fbList(`${G}/${act}/ads?fields=id,name,adset_id,campaign_id,status,effective_status,creative.thumbnail_width(512).thumbnail_height(512){thumbnail_url,image_url,object_story_spec,effective_object_story_id,product_set_id}&limit=300`, token),
       // v599 · múi giờ AD ACCOUNT — UI đặt lịch nhập giờ VN, hiện kèm giờ Mỹ tương ứng để đối chiếu.
       fetch(`${G}/${act}?fields=timezone_name,timezone_offset_hours_utc`, { headers: { Authorization: `Bearer ${token}` }, signal: AbortSignal.timeout(15000) })
@@ -174,7 +174,9 @@ export async function GET() {
       campNames: Object.fromEntries(camps.map((c) => [String(c.id), String(c.name ?? "")])),
       // v588 · budget CẤP CAMPAIGN (CBO, USD/ngày) — 0 = camp không CBO (budget nằm ở ad set).
       campBudget: Object.fromEntries(camps.map((c) => [String(c.id), (Number(c.daily_budget) || 0) / 100])),
-      adsets: Object.fromEntries(adsets.map((s) => [String(s.id), { status: String(s.status ?? ""), eff: String(s.effective_status ?? ""), budget: (Number(s.daily_budget) || 0) / 100, name: String(s.name ?? ""), campId: String(s.campaign_id ?? "") }])),
+      adsets: Object.fromEntries(adsets.map((s) => [String(s.id), { status: String(s.status ?? ""), eff: String(s.effective_status ?? ""), budget: (Number(s.daily_budget) || 0) / 100, name: String(s.name ?? ""), campId: String(s.campaign_id ?? ""),
+        // v767 · ngày tạo ad set — Ads Center xếp set MỚI lên đầu và gắn nhãn NEW.
+        created: s.created_time ? String(s.created_time) : "" }])),
       ads: Object.fromEntries(ads.map((a) => {
         const cr = (a.creative ?? {}) as { thumbnail_url?: string; image_url?: string; object_story_spec?: Spec; effective_object_story_id?: string; product_set_id?: string };
         // v625 · DPA/catalog ad: ảnh render ĐỘNG từ catalog theo từng người xem → không có ảnh tĩnh.

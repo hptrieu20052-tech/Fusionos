@@ -101,7 +101,7 @@ export default function AdsCenterClient({ isAdmin = true, myName = "" }: { isAdm
   // v457 · điều khiển trực tiếp: trạng thái CẤU HÌNH + budget thật từ Meta (route /entities).
   // v462 · ads kèm thumbnail creative: thumb (512px, hiện nhỏ trong bảng) + img (ảnh gốc để zoom).
   type AdEnt = { status: string; eff?: string; thumb?: string | null; img?: string | null; name?: string; adsetId?: string; campId?: string; plink?: string | null; seller?: string | null; post?: string | null; dpa?: boolean };
-  type Ent = { camp: Record<string, string>; campBudget?: Record<string, number>; adsets: Record<string, { status: string; eff?: string; budget: number; name?: string; campId?: string }>; ads: Record<string, AdEnt>; tz?: { name: string; offset: number } | null };
+  type Ent = { camp: Record<string, string>; campBudget?: Record<string, number>; adsets: Record<string, { status: string; eff?: string; budget: number; name?: string; campId?: string; created?: string }>; ads: Record<string, AdEnt>; tz?: { name: string; offset: number } | null };
   const [ent, setEnt] = useState<Ent | null>(null);
   const loadEnt = useCallback(async () => {
     try {
@@ -482,6 +482,13 @@ export default function AdsCenterClient({ isAdmin = true, myName = "" }: { isAdm
     const s = ent!.adsets[adsetId];
     return !s || s.status !== "ACTIVE";          // !s = ad set đã XOÁ trên Meta
   };
+  // v767 · AD SET MỚI (tạo trong 3 ngày gần đây): xếp lên ĐẦU campaign + nhãn NEW. Set mới đang TẮT mà chưa tiêu
+  // đồng nào trong khoảng ngày đang xem = set vừa lên, chờ bật → KHÔNG giấu chung với các set đã tắt (trước đây muốn
+  // thấy nó phải xổ cả mấy chục set cũ ra rồi dò theo tên). Set tắt đã có chi tiêu = set đã kill → vẫn ẩn như cũ.
+  const NEW_SET_DAYS = 3;
+  const setCreatedAt = (adsetId: string) => { const c = ent?.adsets[adsetId]?.created; const t = c ? Date.parse(c) : NaN; return isNaN(t) ? 0 : t; };
+  const setIsNew = (adsetId: string) => { const t = setCreatedAt(adsetId); return t > 0 && Date.now() - t <= NEW_SET_DAYS * 86400000; };
+  const setIsParked = (adsetId: string, spend: number) => setIsOff(adsetId) && !(setIsNew(adsetId) && !(spend > 0));
   // v587 · Publish to Page: đăng caption + link sản phẩm của ad thành BÀI CÔNG KHAI trên page
   // (Meta không cho publish ngược dark post). Arm 2 bước vì là hành động công khai.
   // v614 · form đăng bài: chọn kênh (FB Page / Instagram) + đăng ngay hoặc ĐẶT LỊCH giờ VN
@@ -597,8 +604,24 @@ export default function AdsCenterClient({ isAdmin = true, myName = "" }: { isAdm
       if (c.id && !byCamp.has(c.id)) byCamp.set(c.id, { name: c.name || "—", ads: [] });
     }
     // v454 · sắp theo AD SET (nhóm) rồi spend — render sẽ chèn hàng tiêu đề mỗi khi đổi ad set.
-    for (const g of Array.from(byCamp.values())) g.ads.sort((x: Agg, y: Agg) => x.adset.localeCompare(y.adset) || y.spend - x.spend);
+    // v767 · thứ tự các ad set trong campaign: set đang chạy / set mới chờ bật trước (MỚI TẠO nhất lên đầu), set đã tắt
+    // xuống cuối; không biết ngày tạo thì theo tên như cũ. Nhóm vẫn theo TÊN ad set (render gộp theo tên).
+    for (const g of Array.from(byCamp.values())) {
+      const spendBySet: Record<string, number> = {};
+      for (const a of g.ads) spendBySet[a.adsetId] = (spendBySet[a.adsetId] ?? 0) + a.spend;
+      const rank: Record<string, { parked: boolean; created: number }> = {};
+      for (const a of g.ads) {
+        const one = { parked: setIsParked(a.adsetId, spendBySet[a.adsetId] ?? 0), created: setCreatedAt(a.adsetId) };
+        const cur = rank[a.adset];
+        rank[a.adset] = cur ? { parked: cur.parked && one.parked, created: Math.max(cur.created, one.created) } : one;
+      }
+      g.ads.sort((x: Agg, y: Agg) => {
+        const rx = rank[x.adset], ry = rank[y.adset];
+        return (Number(rx.parked) - Number(ry.parked)) || (ry.created - rx.created) || x.adset.localeCompare(y.adset) || y.spend - x.spend;
+      });
+    }
     return Array.from(byCamp.entries()).sort((x, y) => y[1].ads.reduce((s, a) => s + a.spend, 0) - x[1].ads.reduce((s, a) => s + a.spend, 0));
+  // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [rows, campList, ent]);
 
   const totals = useMemo(() => {
@@ -835,8 +858,12 @@ export default function AdsCenterClient({ isAdmin = true, myName = "" }: { isAdm
           ? g.ads.filter((a) => { const sn = adSeller(a.adId); return sellerFilter === UNASSIGNED ? !sn : sn === sellerFilter; })
           : g.ads;
         // v590 · ad set đã tắt/xoá → ẩn nguyên khối (cả hàng subtotal) trừ khi bấm xổ ra.
-        const offSets = entReady ? Array.from(new Set(adsAll.filter((x) => setIsOff(x.adsetId)).map((x) => x.adsetId))) : [];
-        const ads = showOffSets[campId] ? adsAll : adsAll.filter((a) => !setIsOff(a.adsetId));
+        // v767 · set mới tạo, đang tắt, chưa tiêu gì (chờ bật) không bị giấu — xem setIsParked.
+        const setSpend: Record<string, number> = {};
+        for (const x of adsAll) setSpend[x.adsetId] = (setSpend[x.adsetId] ?? 0) + x.spend;
+        const parked = (id: string) => setIsParked(id, setSpend[id] ?? 0);
+        const offSets = entReady ? Array.from(new Set(adsAll.filter((x) => parked(x.adsetId)).map((x) => x.adsetId))) : [];
+        const ads = showOffSets[campId] ? adsAll : adsAll.filter((a) => !parked(a.adsetId));
         const status = campStatus[campId] ?? "";
         const isActive = status === "ACTIVE";
         // Filter theo trạng thái; campaign không rõ status (chưa sync) chỉ hiện ở All.
@@ -969,9 +996,11 @@ export default function AdsCenterClient({ isAdmin = true, myName = "" }: { isAdm
                                   <button onClick={() => setRenEdit(null)} style={renXBtn}>✕</button>
                                 </span>
                               ) : (<>
-                                <span>▪ {a.adset || "(no ad set)"}</span>
+                                <span title={setCreatedAt(a.adsetId) ? "Created " + new Date(setCreatedAt(a.adsetId)).toLocaleString() : undefined}>▪ {a.adset || "(no ad set)"}</span>
                                 <button onClick={(e) => { e.stopPropagation(); setRenEdit({ kind: "adset", id: a.adsetId, val: a.adset }); }}
                                   title="Rename ad set" style={penBtn}>✎</button>
+                                {/* v767 · ad set tạo trong 3 ngày gần đây */}
+                                {setIsNew(a.adsetId) && <span title={"Created " + new Date(setCreatedAt(a.adsetId)).toLocaleString()} style={{ background: "#DCFCE7", color: "#166534", borderRadius: 999, padding: "1px 7px", fontSize: 9.5, fontWeight: 800, letterSpacing: .4 }}>NEW</span>}
                               </>)}
                               {/* v457 · budget/ngày — bấm ✎ để sửa, Enter hoặc ✓ để lưu */}
                               {ent?.adsets[a.adsetId] && (budEdit?.id === a.adsetId ? (
