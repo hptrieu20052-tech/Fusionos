@@ -32,10 +32,6 @@ const nthDow = (y: number, m: number, dow: number, n: number) => {
   const first = d(y, m, 1); const fd = first.getUTCDay();
   return d(y, m, 1 + ((dow - fd + 7) % 7) + (n - 1) * 7);
 };
-const lastMonday = (y: number, m: number) => {
-  const last = d(y, m + 1, 0); const dow = last.getUTCDay();
-  return d(y, m, last.getUTCDate() - ((dow - 1 + 7) % 7));
-};
 // Easter (Computus — thuật toán Anonymous Gregorian)
 const easter = (y: number) => {
   const a = y % 19, b = Math.floor(y / 100), c = y % 100, dd = Math.floor(b / 4), e = b % 4,
@@ -46,42 +42,36 @@ const easter = (y: number) => {
 };
 const thanksgiving = (y: number) => nthDow(y, 11, 4, 4); // thứ Năm thứ 4 của tháng 11
 
+// v773 · user chốt: CHỈ giữ các ngày lễ CHÍNH bán được POD — Valentine, Easter, Mother's Day, Father's Day, 4th of July,
+// Halloween, Thanksgiving, Christmas. Bỏ các ngày nhỏ (New Year, Women's Day, St. Patrick's, Pet/Dog/Cat Day, Teacher,
+// Nurses, Graduation, Memorial Day, Back to School, Grandparents Day, Veterans Day, Black Friday / Cyber Monday).
 const DEFS: Def[] = [
   { name: "Valentine's Day", tier: "major", leadDays: 45, angle: "Quà đôi lứa & gia đình: puzzle tên, storybook 'I love you', áo đôi, gối thêu tên/ngày kỷ niệm", when: (y) => d(y, 2, 14) },
-  { name: "International Women's Day", tier: "mid", leadDays: 25, angle: "Quà cho mẹ/bà/vợ: quote tôn vinh phụ nữ, thiết kế hoa + tên", when: (y) => d(y, 3, 8) },
-  { name: "St. Patrick's Day", tier: "mid", leadDays: 30, angle: "Áo shamrock + tên, áo gia đình 'Lucky', thiết kế họ gia đình Ireland", when: (y) => d(y, 3, 17) },
-  { name: "Easter", tier: "mid", leadDays: 35, angle: "Quà giỏ Phục sinh: storybook thỏ cá nhân hoá, puzzle tên, áo trẻ em", when: easter },
-  { name: "National Pet Day", tier: "niche", leadDays: 21, angle: "Quà chủ thú cưng: áo dog/cat mom, gối tên pet, thiết kế dấu chân", when: (y) => d(y, 4, 11) },
-  { name: "Teacher Appreciation Week", tier: "niche", leadDays: 30, angle: "Quà giáo viên: áo/túi 'Best Teacher', bảng tên lớp, sách cảm ơn", when: (y) => nthDow(y, 5, 1, 1) },
-  { name: "Nurses Week", tier: "niche", leadDays: 30, angle: "Tri ân y tá: áo tên y tá, thiết kế chủ đề badge, quà cảm ơn", when: (y) => d(y, 5, 6) },
+  { name: "Easter", tier: "major", leadDays: 35, angle: "Quà giỏ Phục sinh: storybook thỏ cá nhân hoá, puzzle tên, áo trẻ em", when: easter },
   { name: "Mother's Day", tier: "major", leadDays: 45, angle: "Sự kiện POD lớn nhất nửa đầu năm: áo 'Mama' + tên con, photo book tặng mẹ, gối thêu, puzzle tên con tặng mẹ", when: (y) => nthSunday(y, 5, 2) },
-  { name: "Graduation season", tier: "season", leadDays: 40, angle: "Áo Class of {year}, storybook tốt nghiệp, khung tên cho tân cử nhân", when: (y) => d(y, 5, 20) },
-  { name: "Memorial Day", tier: "mid", leadDays: 21, angle: "Áo gia đình yêu nước, thiết kế mở màn mùa hè", when: (y) => lastMonday(y, 5) },
   { name: "Father's Day", tier: "major", leadDays: 45, angle: "Áo 'Dad' + tên con, thiết kế bố mê câu cá/BBQ, photo book tặng bố, puzzle chủ đề dụng cụ", when: (y) => nthSunday(y, 6, 3) },
-  { name: "Independence Day (July 4th)", tier: "mid", leadDays: 30, angle: "Áo gia đình yêu nước, thiết kế 'All-American kid', puzzle tên cờ Mỹ", when: (y) => d(y, 7, 4) },
-  { name: "Back to School", tier: "season", leadDays: 35, angle: "Nhãn tên, áo ngày đầu đi học, quà giáo viên, storybook năm học mới", when: (y) => d(y, 8, 5) },
-  { name: "National Dog Day", tier: "niche", leadDays: 21, angle: "Áo dog mom/dad, gối tên chó, thiết kế theo giống chó", when: (y) => d(y, 8, 26) },
-  { name: "Grandparents Day", tier: "niche", leadDays: 30, angle: "Áo 'Grandma/Grandpa est.', thiết kế tên cháu, photo book cháu tặng ông bà", when: (y) => { const laborDay = nthDow(y, 9, 1, 1); return new Date(laborDay.getTime() + 6 * 86400000); } },
+  { name: "Independence Day (July 4th)", tier: "major", leadDays: 30, angle: "Áo gia đình yêu nước, thiết kế 'All-American kid', puzzle tên cờ Mỹ", when: (y) => d(y, 7, 4) },
   { name: "Halloween", tier: "major", leadDays: 40, angle: "Áo Halloween trẻ em + tên, storybook ma mị dễ thương, áo gia đình hoá trang, thiết kế trick-or-treat", when: (y) => d(y, 10, 31) },
-  { name: "National Cat Day", tier: "niche", leadDays: 21, angle: "Áo cat mom, thiết kế tên mèo, gối dấu chân", when: (y) => d(y, 10, 29) },
-  { name: "Veterans Day", tier: "mid", leadDays: 25, angle: "Áo tri ân cựu binh trong gia đình, thiết kế cờ", when: (y) => d(y, 11, 11) },
-  { name: "Thanksgiving", tier: "mid", leadDays: 35, angle: "Áo gia đình 'Thankful', thiết kế tên mùa thu, gối 'Grateful'", when: thanksgiving },
-  { name: "Black Friday / Cyber Monday", tier: "major", leadDays: 30, angle: "Cuối tuần traffic đỉnh — restock best-seller, bundle quà, dồn ngân sách ads (sự kiện BÁN HÀNG, không phải chủ đề thiết kế)", when: (y) => new Date(thanksgiving(y).getTime() + 86400000) },
+  { name: "Thanksgiving", tier: "major", leadDays: 35, angle: "Áo gia đình 'Thankful', thiết kế tên mùa thu, gối 'Grateful'", when: thanksgiving },
   { name: "Christmas", tier: "major", leadDays: 60, angle: "Mùa POD lớn nhất năm: thiết kế kiểu ornament cá nhân hoá, storybook Giáng sinh + tên bé, áo pyjama gia đình, chủ đề tất tên, puzzle kỷ niệm", when: (y) => d(y, 12, 25) },
-  { name: "New Year", tier: "mid", leadDays: 21, angle: "Thiết kế 'Hello {year}', quà ảnh tổng kết năm của gia đình, năm mới đầu đời của bé", when: (y) => d(y + 1, 1, 1) },
 ];
 
-export function upcomingGiftEvents(now = new Date(), horizonDays = 75, max = 8): GiftEvent[] {
+/**
+ * Các ngày lễ sắp tới, gần nhất trước. Trong `horizonDays` ngày thì lấy hết; v773 · danh sách giờ chỉ còn 8 ngày lễ nên
+ * có những tuần KHÔNG ngày nào nằm trong tầm (vd sau 4/7 tới giữa tháng 8) → luôn giữ ít nhất `min` ngày lễ gần nhất
+ * (ở pha "radar" = Theo dõi) để hàng sự kiện của Daily Brief không bao giờ trống.
+ */
+export function upcomingGiftEvents(now = new Date(), horizonDays = 75, max = 8, min = 2): GiftEvent[] {
   const today = Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate());
-  const out: GiftEvent[] = [];
+  const all: GiftEvent[] = [];
   for (const def of DEFS) {
-    // Sự kiện của năm nay đã qua → lấy của năm sau (nằm ngoài horizon thì bị lọc ở dưới)
+    // Sự kiện của năm nay đã qua → lấy của năm sau
     for (const y of [now.getUTCFullYear(), now.getUTCFullYear() + 1]) {
       const dt = def.when(y);
       const daysLeft = Math.round((dt.getTime() - today) / 86400000);
-      if (daysLeft < 0 || daysLeft > horizonDays) continue;
+      if (daysLeft < 0) continue;
       const phase: GiftEvent["phase"] = daysLeft > def.leadDays ? "radar" : daysLeft > 21 ? "design" : daysLeft > 10 ? "ads" : "lastcall";
-      out.push({
+      all.push({
         name: def.name, tier: def.tier, leadDays: def.leadDays, daysLeft, phase,
         date: dt.toISOString().slice(0, 10),
         angle: def.angle.replace("{year}", String(dt.getUTCFullYear())),
@@ -89,6 +79,7 @@ export function upcomingGiftEvents(now = new Date(), horizonDays = 75, max = 8):
       break; // mỗi sự kiện chỉ lấy 1 lần (lần xuất hiện gần nhất)
     }
   }
-  out.sort((a, b) => a.daysLeft - b.daysLeft);
-  return out.slice(0, max);
+  all.sort((a, b) => a.daysLeft - b.daysLeft);
+  const within = all.filter((e) => e.daysLeft <= horizonDays);
+  return (within.length >= min ? within : all.slice(0, min)).slice(0, max);
 }
