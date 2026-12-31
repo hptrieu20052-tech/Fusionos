@@ -6,6 +6,7 @@ import DateRangePicker, { rangeToDates, RangeValue } from "@/components/date-ran
 import { useLang } from "@/components/lang-provider";
 import { IconCopy, IconDownload, IconEyeOpen, IconTrash, IconSparkle, IconUpload, IconRefresh } from "@/components/icons";
 import { DESIGN_KINDS, EMB_KINDS, isEmbFile } from "@/lib/design-kinds";
+import { OT_RULE_TEXT as OT_RULE } from "@/lib/ot-hours";
 
 // Đuôi file máy thêu cho hộp thoại chọn file (trình duyệt lọc theo đuôi, không theo MIME —
 // file .dst thường không có content-type nên accept="image/*" là không chọn được).
@@ -67,6 +68,7 @@ type Design = {
   avgScore: number | null; dims: string | null; sizeMB: string | null; downloadUrl: string | null;
   filesCount: number; cover: { thumb: string | null; preview: string | null; original: string | null; status: string } | null;
   coverLabel?: string | null; coverKind?: string | null;
+  otKind?: "" | "weekday" | "sat" | "sun"; // v772 · "" = up trong giờ hành chính; còn lại = OT
   sides?: { id: string; kind: string; label: string; thumb: string | null; original: string | null }[];
 };
 type Opt = { id: string; name: string };
@@ -102,7 +104,9 @@ async function forceDownload(url: string, filename: string) {
   }
 }
 
-type ListData = { designs: Design[]; total: number; page: number; show: number; sellers: Opt[]; designers: Opt[]; assignSellers?: Opt[]; assignDesigners?: Opt[]; scoped?: boolean };
+type ListData = { designs: Design[]; total: number; page: number; show: number; sellers: Opt[]; designers: Opt[]; assignSellers?: Opt[]; assignDesigners?: Opt[]; scoped?: boolean; otCounts?: { all: number; ot: number; office: number } };
+// v772 · luật OT (cùng nội dung với lib/ot-hours.ts) — hiện ở tooltip của tab OT.
+const OT_LABEL: Record<string, string> = { weekday: "OT · early / evening", sat: "OT · Saturday", sun: "OT · Sunday" };
 export default function DesignsClient({ canEdit, role }: { canEdit: boolean; role: string }) {
   const { t } = useLang();
   const confirm = useConfirm();
@@ -110,6 +114,8 @@ export default function DesignsClient({ canEdit, role }: { canEdit: boolean; rol
   const [q, setQ] = useState("");
   const [sellerId, setSellerId] = useState("");
   const [designerId, setDesignerId] = useState("");
+  // v772 · tab giờ up: "" tất cả · "0" trong giờ hành chính · "1" chỉ mẫu OT (ngoài giờ làm ở văn phòng, giờ VN)
+  const [otTab, setOtTab] = useState<"" | "0" | "1">("");
   const [dr, setDr] = useState<RangeValue | null>({ range: "30d" });
   const [page, setPage] = useState(1);
   const [sel, setSel] = useState<Detail | null>(null);
@@ -124,11 +130,22 @@ export default function DesignsClient({ canEdit, role }: { canEdit: boolean; rol
     if (q) p.set("q", q);
     if (sellerId) p.set("sellerId", sellerId);
     if (designerId) p.set("designerId", designerId);
+    if (otTab) p.set("ot", otTab);
     if (dr) { const d = rangeToDates(dr); p.set("from", d.from); p.set("to", d.to); }
     const j = await fetch(`/api/designs?${p}`).then((r) => r.json());
     if (j.ok) setData(j);
-  }, [page, q, sellerId, designerId, dr]);
+  }, [page, q, sellerId, designerId, dr, otTab]);
   useEffect(() => { const tm = setTimeout(load, q ? 300 : 0); return () => clearTimeout(tm); }, [load, q]);
+  // v772 · cùng bộ lọc với lưới (không gồm trang) → file Excel khớp với số đang thấy.
+  const exportQuery = (() => {
+    const p = new URLSearchParams();
+    if (q) p.set("q", q);
+    if (sellerId) p.set("sellerId", sellerId);
+    if (designerId) p.set("designerId", designerId);
+    if (otTab) p.set("ot", otTab);
+    if (dr) { const d = rangeToDates(dr); p.set("from", d.from); p.set("to", d.to); }
+    return p.toString();
+  })();
   const flash = (m: string) => { setMsg(m); setTimeout(() => setMsg(""), 2600); };
   const copyText = (v: string) => { navigator.clipboard?.writeText(v); flash(t("d.copied")); };
 
@@ -171,6 +188,12 @@ export default function DesignsClient({ canEdit, role }: { canEdit: boolean; rol
       <div className="page-head">
         <div className="page-actions">
           <DateRangePicker value={dr ?? { range: "" }} onChange={(v) => { setDr(v); setPage(1); }} align="right" allowClear onClear={() => { setDr(null); setPage(1); }} />
+          {/* v772 · file Excel thống kê design theo giờ up, theo đúng các ô lọc đang chọn — mọi role; server chỉ trả những
+              design người đó thấy trên lưới (admin: tất cả). */}
+          <a href={`/api/designs/export?${exportQuery}`} title="Download an Excel file of the designs in the current filter: count per designer (office hours / OT) and the list of designs with their upload time"
+            className="btn" style={{ textDecoration: "none", display: "inline-flex", alignItems: "center", gap: 6, background: "#fff", border: "1px solid var(--line)", color: "var(--ink)" }}>
+            <IconDownload width={15} height={15} /> Export Excel
+          </a>
           {canEdit && <button onClick={() => setShowCreate(true)} className="btn btn-primary">{t("d.bulkUpload")}</button>}
         </div>
       </div>
@@ -198,7 +221,18 @@ export default function DesignsClient({ canEdit, role }: { canEdit: boolean; rol
               {(data?.assignDesigners ?? data?.designers ?? []).map((s) => <option key={s.id} value={s.id}>{s.name}</option>)}
             </select>
           </div>
+          {/* v772 · lọc theo giờ up: trong giờ hành chính / OT (giờ VN). Số trong ngoặc đếm theo các ô lọc còn lại —
+              chọn một Designer là thấy người đó có bao nhiêu mẫu OT. */}
+          <div className="field">
+            <label>Upload time</label>
+            <select value={otTab} aria-label="Upload time" title={OT_RULE} onChange={(e) => { setOtTab(e.target.value as "" | "0" | "1"); setPage(1); }}>
+              <option value="">{t("c.all")}{data?.otCounts ? ` (${data.otCounts.all.toLocaleString()})` : ""}</option>
+              <option value="0">Office hours{data?.otCounts ? ` (${data.otCounts.office.toLocaleString()})` : ""}</option>
+              <option value="1">OT{data?.otCounts ? ` (${data.otCounts.ot.toLocaleString()})` : ""}</option>
+            </select>
+          </div>
         </div>
+        {otTab !== "" && <div style={{ fontSize: 12, color: "var(--muted)", marginTop: -4 }}>{OT_RULE}</div>}
       </div>
 
       <DesignPager page={page} total={total} show={show} setPage={(n) => { setPage(n); if (typeof window !== "undefined") window.scrollTo({ top: 0, behavior: "smooth" }); }} label={t("d.design")} />
@@ -252,7 +286,10 @@ export default function DesignsClient({ canEdit, role }: { canEdit: boolean; rol
                   onClick={(e) => { e.stopPropagation(); copyText(String(d.skuCode)); }}>
                   #{d.skuCode}
                 </span>
-                <span className="dc-date">{fmtDate(d.createdAt)}</span>
+                <span className="dc-date">
+                  {d.otKind ? <span title={OT_LABEL[d.otKind] + " — uploaded outside office hours"} style={{ background: "#FEF3C7", color: "#92400E", borderRadius: 999, padding: "1px 7px", fontSize: 10.5, fontWeight: 800, marginRight: 6 }}>OT</span> : null}
+                  {fmtDate(d.createdAt)}
+                </span>
               </div>
               <div className="dc-title">
                 <span title={t("d.copy") + " " + t("d.title").toLowerCase()} style={{ cursor: "pointer", fontWeight: 700, background: "#EEF4FF", borderRadius: 6, padding: "1px 7px" }}

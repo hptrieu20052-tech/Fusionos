@@ -1,14 +1,17 @@
 "use client";
 import { useLang } from "@/components/lang-provider";
 import { useEffect, useRef, useState } from "react";
+import { OT_RULE_TEXT as OT_RULE } from "@/lib/ot-hours";
 
 type Designer = {
   id: string; name: string; designs: number; points: number;
   salesOrders: number; salesRevenue: number; avgScore: number; reviews: number;
   videos?: number;
+  // v772 · mẫu OT (up ngoài giờ làm ở văn phòng, giờ VN) + tách 3 loại; API cũ chưa có thì coi như 0.
+  ot?: number; otWeekday?: number; otSat?: number; otSun?: number;
   kpi: number; daily: { d: number; s: number }[];
 };
-type Data = { buckets: string[]; designers: Designer[]; totals: { designs: number; videos?: number; salesOrders: number; salesRevenue: number } };
+type Data = { buckets: string[]; designers: Designer[]; totals: { designs: number; videos?: number; ot?: number; salesOrders: number; salesRevenue: number } };
 
 const PALETTE = [
   "#9D89D4", "#5FAE87", "#E0A45E", "#D583AB", "#1D5FAE", "#CE7B7B", "#5FA8BC", "#9FB56B",
@@ -33,7 +36,6 @@ export default function DesignerReport({ range, from, to, hideMoney, title, by =
   const [loading, setLoading] = useState(false);
   const [err, setErr] = useState<string | null>(null);
   const isContent = by === "content";
-
   // v469/v471 · Đổi range → xoá data cũ ngay (không show số kỳ cũ) + ignore-guard chống response cũ ghi đè.
   //  + v472: request LỖI thì hiện NGUYÊN VĂN lỗi server (chẩn đoán), không kẹt "Loading" vô hạn.
   useEffect(() => {
@@ -78,7 +80,7 @@ export default function DesignerReport({ range, from, to, hideMoney, title, by =
           ))}
         </div>
         <div style={{ marginLeft: "auto", fontWeight: 700, fontSize: 14 }}>
-          {totals.designs.toLocaleString()} design{isContent ? ` · ${(totals.videos ?? 0).toLocaleString()} video` : ""} · {totals.salesOrders.toLocaleString()} {tr("rep.genOrdersUnit")}{SHOW_REVENUE && !hideMoney && <> · <span style={{ color: "var(--green)" }}>{money(totals.salesRevenue)}</span></>}
+          {totals.designs.toLocaleString()} design{isContent ? ` · ${(totals.videos ?? 0).toLocaleString()} video` : ` · ${(totals.ot ?? 0).toLocaleString()} OT`} · {totals.salesOrders.toLocaleString()} {tr("rep.genOrdersUnit")}{SHOW_REVENUE && !hideMoney && <> · <span style={{ color: "var(--green)" }}>{money(totals.salesRevenue)}</span></>}
         </div>
       </div>
 
@@ -123,6 +125,8 @@ export default function DesignerReport({ range, from, to, hideMoney, title, by =
                 <tr style={{ color: "var(--muted)", textAlign: "right" }}>
                   <th style={{ textAlign: "left", padding: "3px 4px" }}># {isContent ? "Creator" : "Designer"}</th>
                   <th style={{ padding: "3px 4px" }}>Design</th>
+                  {!isContent && <th title="Designs uploaded during office hours (Vietnam time). To see which ones: Design Studio → pick the designer → Office hours / OT." style={{ padding: "3px 4px", cursor: "help" }}>Office hrs</th>}
+                  {!isContent && <th title={OT_RULE + " To see which ones: Design Studio → pick the designer → OT."} style={{ padding: "3px 4px", cursor: "help", textDecoration: "underline dotted", textUnderlineOffset: 3 }}>OT</th>}
                   {isContent && <th style={{ padding: "3px 4px" }}>Video</th>}
                   <th style={{ padding: "3px 4px" }}>Item sale</th>
                   {SHOW_REVENUE && !hideMoney && <th className="rep-col-opt" style={{ padding: "3px 4px" }}>Revenue</th>}
@@ -143,6 +147,15 @@ export default function DesignerReport({ range, from, to, hideMoney, title, by =
                       </div>
                     </td>
                     <td style={{ padding: "6px 4px" }}><b>{s.designs.toLocaleString()}</b>{SHOW_KPI && <> <span style={{ color: "var(--muted)", fontSize: 11 }}>({s.points}{tr("rep.ptSuffix")})</span></>}</td>
+                    {!isContent && (() => {
+                      const otN = s.ot ?? 0;
+                      const inN = Math.max(0, s.designs - otN);
+                      return (<>
+                        <td title={`${inN} of ${s.designs} designs uploaded during office hours`} style={{ padding: "6px 4px", color: inN > 0 ? "var(--ink)" : "var(--muted)" }}>{inN > 0 ? inN.toLocaleString() : "–"}</td>
+                        <td title={otN > 0 ? `${otN} of ${s.designs} designs uploaded outside office hours — weekday early / evening: ${s.otWeekday ?? 0} · Saturday outside 08:00–12:00: ${s.otSat ?? 0} · Sunday: ${s.otSun ?? 0}` : "No design uploaded outside office hours"}
+                          style={{ padding: "6px 4px", fontWeight: otN > 0 ? 700 : 400, color: otN > 0 ? "#B45309" : "var(--muted)" }}>{otN > 0 ? otN.toLocaleString() : "–"}</td>
+                      </>);
+                    })()}
                     {isContent && <td style={{ padding: "6px 4px", fontWeight: 700, color: "#4338CA" }}>{s.videos ?? 0}</td>}
                     <td style={{ padding: "6px 4px" }}>{s.salesOrders.toLocaleString()}</td>
                     {SHOW_REVENUE && !hideMoney && <td className="rep-col-opt" style={{ padding: "5px 4px", color: "var(--green)", fontWeight: 600 }}>{money(s.salesRevenue)}</td>}

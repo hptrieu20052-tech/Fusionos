@@ -5,6 +5,7 @@ import { getSession } from "@/lib/auth";
 import { levelOf } from "@/lib/rbac";
 import { scopeOwnerIds } from "@/lib/scope";
 import { rangeCond, isMonthly, bucketExprs } from "@/lib/ranges";
+import { otSql } from "@/lib/ot-hours";
 
 export const dynamic = "force-dynamic";
 
@@ -57,11 +58,17 @@ export async function GET(req: NextRequest) {
   // v478 · KHÔNG loại design CHƯA GÁN người nữa (bỏ "PC IS NOT NULL") — gom vào dòng "(chưa gán)"
   //        để tổng Design khớp với Design Studio (trước lệch: Studio đếm tất, report chỉ đếm đã gán).
   //        Với scope team/own thì inD (IN danh sách uuid) tự loại NULL → không lộ design team khác.
+  // v772 · MẪU OT: design up ngoài giờ làm ở văn phòng (giờ VN) — luật ở lib/ot-hours.ts. Đếm ngay trong query (1),
+  // tách 3 loại (tối / sáng sớm ngày thường · Thứ 7 ngoài buổi sáng · Chủ nhật) để đối chiếu khi tính công.
+  const ot = otSql("d.created_at");
   const [dz, vidCounts, sales, scores] = await Promise.all([
     db.execute(sql`
       SELECT ${sql.raw(bucket("d.created_at"))} AS bucket, min(${sql.raw(bucketOrd("d.created_at"))}) AS ord,
              d.${sql.raw(PC)} AS pid, coalesce(u.full_name,'(Unassigned)') AS name,
-             count(*)::int AS c, coalesce(sum(d.points),0)::int AS pts
+             count(*)::int AS c, coalesce(sum(d.points),0)::int AS pts,
+             count(*) FILTER (WHERE ${sql.raw(ot.weekday)})::int AS ot_wd,
+             count(*) FILTER (WHERE ${sql.raw(ot.sat)})::int AS ot_sat,
+             count(*) FILTER (WHERE ${sql.raw(ot.sun)})::int AS ot_sun
       FROM designs d LEFT JOIN users u ON u.id = d.${sql.raw(PC)}
       WHERE ${sql.raw(cond("d.created_at"))}${inD}${notNull}
       GROUP BY 1, d.${sql.raw(PC)}, u.full_name ORDER BY ord
@@ -92,7 +99,7 @@ export async function GET(req: NextRequest) {
     `),
   ]);
 
-  type DzRow = { bucket: string; ord: string; pid: string | null; name: string; c: number; pts: number };
+  type DzRow = { bucket: string; ord: string; pid: string | null; name: string; c: number; pts: number; ot_wd: number; ot_sat: number; ot_sun: number };
   type SaleRow = { bucket: string; ord: string; pid: string | null; orders: number; revenue: string };
   // v478 · pid=null (design chưa gán người) → gom về 1 dòng "(chưa gán)" (khoá "unassigned").
   const pk = (id: string | null) => id ?? "unassigned";
@@ -105,12 +112,15 @@ export async function GET(req: NextRequest) {
   const buckets = Array.from(bmap.entries()).sort((a, b) => a[1] < b[1] ? -1 : 1).map(([b]) => b);
   const bIdx = new Map(buckets.map((b, i) => [b, i]));
 
-  const dmap = new Map<string, { id: string; name: string; designs: number; videos: number; points: number; salesOrders: number; salesRevenue: number; avgScore: number; reviews: number; daily: { d: number; s: number }[] }>();
+  const dmap = new Map<string, { id: string; name: string; designs: number; videos: number; points: number; salesOrders: number; salesRevenue: number; avgScore: number; reviews: number; ot: number; otWeekday: number; otSat: number; otSun: number; daily: { d: number; s: number }[] }>();
   const ensure = (id: string, name?: string) => {
-    if (!dmap.has(id)) dmap.set(id, { id, name: name ?? "", designs: 0, videos: 0, points: 0, salesOrders: 0, salesRevenue: 0, avgScore: 0, reviews: 0, daily: buckets.map(() => ({ d: 0, s: 0 })) });
+    if (!dmap.has(id)) dmap.set(id, { id, name: name ?? "", designs: 0, videos: 0, points: 0, salesOrders: 0, salesRevenue: 0, avgScore: 0, reviews: 0, ot: 0, otWeekday: 0, otSat: 0, otSun: 0, daily: buckets.map(() => ({ d: 0, s: 0 })) });
     return dmap.get(id)!;
   };
-  for (const r of dzRows) { const x = ensure(pk(r.pid), r.name); x.name = r.name; x.designs += r.c; x.points += r.pts; x.daily[bIdx.get(r.bucket)!].d = r.c; }
+  for (const r of dzRows) {
+    const x = ensure(pk(r.pid), r.name); x.name = r.name; x.designs += r.c; x.points += r.pts; x.daily[bIdx.get(r.bucket)!].d = r.c;
+    x.otWeekday += r.ot_wd ?? 0; x.otSat += r.ot_sat ?? 0; x.otSun += r.ot_sun ?? 0; x.ot += (r.ot_wd ?? 0) + (r.ot_sat ?? 0) + (r.ot_sun ?? 0);
+  }
   for (const r of saleRows) { const x = ensure(pk(r.pid), r.pid == null ? "(Unassigned)" : undefined); x.salesOrders += r.orders; x.salesRevenue += Number(r.revenue); x.daily[bIdx.get(r.bucket)!].s = r.orders; }
   for (const r of scores.rows as { pid: string | null; score: string; reviews: number }[]) {
     const x = dmap.get(pk(r.pid)); if (x) { x.avgScore = Number(r.score); x.reviews = r.reviews; }
@@ -155,6 +165,7 @@ export async function GET(req: NextRequest) {
   const totals = {
     designs: designers.reduce((a, x) => a + x.designs, 0),
     videos: designers.reduce((a, x) => a + x.videos, 0),
+    ot: designers.reduce((a, x) => a + x.ot, 0),
     salesOrders: designers.reduce((a, x) => a + x.salesOrders, 0),
     salesRevenue: Number(designers.reduce((a, x) => a + x.salesRevenue, 0).toFixed(2)),
   };

@@ -6,6 +6,8 @@ import { levelOf, hasRestriction } from "@/lib/rbac";
 import { scopeOwnerIds, resolveScope } from "@/lib/scope";
 import { fileUrl } from "@/lib/storage";
 import { isEmbFile } from "@/lib/design-kinds";
+import { otKind, otSql } from "@/lib/ot-hours";
+import { designScopeCond } from "@/lib/design-scope";
 
 export const dynamic = "force-dynamic";
 
@@ -22,30 +24,10 @@ export async function GET(req: NextRequest) {
   const parts = [] as ReturnType<typeof eq>[];
   const scope = await resolveScope(session, "designs");
   const scopeIds = await scopeOwnerIds(session, "designs");
-  if (scopeIds && scopeIds.length) {
-    const idList = dsql.join(scopeIds.map((x) => dsql`${x}::uuid`), dsql`, `);
-    // PHẠM VI (chốt 2026-07-20):
-    // · scope TEAM = "dữ liệu THUẦN trong team": có người của team tham gia, VÀ seller lẫn designer (nếu có gán)
-    //   đều phải thuộc team → không bao giờ thấy tên/dữ liệu team khác. Design lai 2 team chỉ admin/scope all thấy.
-    // · scope OWN = theo VAI: designer thấy design mình vẽ/upload; seller thấy design shop mình.
-    if (scope === "team") {
-      parts.push(dsql`(
-        (${schema.designs.designerId} IN (${idList}) OR ${schema.designs.sellerId} IN (${idList}) OR ${schema.designs.creatorId} IN (${idList}))
-        AND (${schema.designs.sellerId} IS NULL OR ${schema.designs.sellerId} IN (${idList}))
-        AND (${schema.designs.designerId} IS NULL OR ${schema.designs.designerId} IN (${idList}))
-      )` as never);
-    } else if (session.role === "designer") {
-      parts.push(dsql`(${schema.designs.designerId} IN (${idList}) OR ${schema.designs.creatorId} IN (${idList}))` as never);
-    } else if (session.role === "seller") {
-      parts.push(dsql`(${schema.designs.sellerId} IN (${idList}) OR ${schema.designs.creatorId} IN (${idList}))` as never);
-    } else {
-      parts.push(dsql`(
-        ${schema.designs.designerId} IN (${idList})
-        OR ${schema.designs.sellerId} IN (${idList})
-        OR ${schema.designs.creatorId} IN (${idList})
-      )` as never);
-    }
-  }
+  // v772 · điều kiện PHẠM VI chuyển sang lib/design-scope.ts (nguyên văn) để file Excel thống kê dùng ĐÚNG cùng luật:
+  // ai thấy design nào trên lưới thì tải về đúng những design đó.
+  const scopeCond = designScopeCond(session.role, scope, scopeIds);
+  if (scopeCond) parts.push(scopeCond as never);
   const q = sp.get("q")?.trim();
   if (q) {
     const clean = q.replace(/^#/, "").trim();
@@ -68,7 +50,17 @@ export async function GET(req: NextRequest) {
   if (sp.get("designerId")) parts.push(eq(schema.designs.designerId, sp.get("designerId")!));
   if (sp.get("from")) parts.push(dsql`${schema.designs.createdAt} >= ${sp.get("from")}::date` as never);
   if (sp.get("to")) parts.push(dsql`${schema.designs.createdAt} < (${sp.get("to")}::date + 1)` as never);
+  // v772 · MẪU OT (up ngoài giờ làm ở văn phòng, giờ VN — luật ở lib/ot-hours.ts). `ot=1` chỉ mẫu OT, `ot=0` chỉ mẫu
+  // trong giờ hành chính. otCounts đếm theo ĐÚNG bộ lọc đang chọn (seller / designer / ngày / ô tìm), KHÔNG gồm chính ô
+  // lọc OT — để ba tab All / Office hours / OT luôn có số, chọn một designer là thấy ngay người đó có bao nhiêu mẫu OT.
+  const otExpr = otSql(`"designs"."created_at"`).any;
+  const baseConds = parts.length ? and(...parts) : undefined;
+  const otParam = sp.get("ot");
+  if (otParam === "1") parts.push(dsql.raw(otExpr) as never);
+  else if (otParam === "0") parts.push(dsql.raw(`NOT ${otExpr}`) as never);
   const conds = parts.length ? and(...parts) : undefined;
+  const otRow = await db.select({ c: dsql<number>`count(*)::int`, ot: dsql<number>`(count(*) FILTER (WHERE ${dsql.raw(otExpr)}))::int` }).from(schema.designs).where(baseConds);
+  const otCounts = { all: otRow[0]?.c ?? 0, ot: otRow[0]?.ot ?? 0, office: (otRow[0]?.c ?? 0) - (otRow[0]?.ot ?? 0) };
 
   // Đếm tổng: khi KHÔNG lọc gì → dùng ước lượng nhanh từ thống kê bảng (tránh count(*) toàn bảng lớn).
   // Khi CÓ lọc → count chính xác (đã có index nên nhanh).
@@ -121,6 +113,8 @@ export async function GET(req: NextRequest) {
       .map((x) => ({ id: x.id, kind: x.kind, label: KIND_LABEL[x.kind] ?? x.kind, thumb: fileUrl(x.thumbKey) ?? fileUrl(x.previewKey), original: fileUrl(x.storageKey) }));
     return {
       ...d,
+      // v772 · "" = up trong giờ hành chính · weekday / sat / sun = loại OT (để gắn nhãn OT trên thẻ)
+      otKind: otKind(d.createdAt as unknown as Date),
       filesCount: f.length,
       sellerName: m?.seller ?? null, designerName: m?.designer ?? null, creatorName: m?.creator ?? null,
       avgScore: m?.score ? Number(m.score) : null,
@@ -175,7 +169,7 @@ export async function GET(req: NextRequest) {
     assignSellers = allSellers.filter((u) => allow.has(u.id) || visSellers.has(u.id));
     assignDesigners = allDesigners.filter((u) => allow.has(u.id) || visDesigners.has(u.id));
   }
-  return NextResponse.json({ ok: true, designs: out, total, page, show, sellers, designers, assignSellers, assignDesigners, scoped: !!scopeIds });
+  return NextResponse.json({ ok: true, designs: out, total, page, show, sellers, designers, assignSellers, assignDesigners, scoped: !!scopeIds, otCounts });
 }
 
 // Mọi user id CÙNG TEAM (users.team) với người xem — kể cả seller/designer mới chưa có design.
